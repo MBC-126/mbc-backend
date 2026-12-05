@@ -40,6 +40,10 @@
       "type": "boolean",
       "default": false
     },
+    "openToVisitors": {
+      "type": "boolean",
+      "default": false
+    },
     "bookingRules": {
       "type": "component",
       "component": "infrastructure.booking-rules",

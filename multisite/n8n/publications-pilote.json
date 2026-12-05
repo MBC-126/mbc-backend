@@ -1,0 +1,94 @@
+{
+  "name": "MBC · Courrier éditorial",
+  "nodes": [
+    {
+      "name": "Réception du mail signé",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mbc-publications",
+        "options": {},
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "responseData": "firstEntryJson"
+      },
+      "id": "d2ab6281-1272-4bfa-a5f6-cd5237c8b10d"
+    },
+    {
+      "name": "Transmettre le brouillon signé",
+      "id": "d28d9e9f-34f1-4cbf-b653-a0c08d8a3538",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const envelope = $input.first().json.body;\nif (!envelope || typeof envelope.sender !== 'string' || typeof envelope.messageId !== 'string' ||\n    typeof envelope.title !== 'string' || typeof envelope.body !== 'string' || !envelope.receipt)\n  throw new Error('Enveloppe de publication incomplète.');\nconst {sender,messageId,title,body,receipt}=envelope;\nreturn [{json:{sender,messageId,title,body,receipt}}];"
+      }
+    },
+    {
+      "name": "Déposer le brouillon",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://preproduction.invalid/multisite/mail/publications",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "id": "b5b944b5-10fd-4435-a28e-b327a8499948"
+    }
+  ],
+  "connections": {
+    "Réception du mail signé": {
+      "main": [
+        [
+          {
+            "node": "Transmettre le brouillon signé",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transmettre le brouillon signé": {
+      "main": [
+        [
+          {
+            "node": "Déposer le brouillon",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  }
+}

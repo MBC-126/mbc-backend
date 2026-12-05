@@ -1,0 +1,35 @@
+@import "tailwindcss";
+
+/* The mobile app's own tokens (src/config/theme/colors.ts). */
+@theme {
+  --color-app-bg: #f6f7f9;
+  --color-app-surface: #ffffff;
+  --color-app-surface2: #f3f4f6;
+  --color-app-text: #152b43;
+  --color-app-text2: #425369;
+  --color-app-text3: #6b7280;
+  --color-app-border: #dce2e8;
+  --color-app-primary: #2563eb;
+  --color-app-primary-light: #eff6ff;
+  --color-app-hero: #173952;
+  --color-app-success: #10b981;
+  --color-app-error: #ef4444;
+  --color-app-emergency: #ff383c;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+html, body, #root { height: 100%; }
+body { margin: 0; background: #eef0f3; color: var(--color-app-text); -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
+
+/* Workspace: a very light dotted grid, as in design tools. */
+.workspace { background-color: #f1f3f6; background-image: radial-gradient(#d3d9e1 1px, transparent 1px); background-size: 22px 22px; }
+
+.phone-scroll { scrollbar-width: none; }
+.phone-scroll::-webkit-scrollbar { display: none; }
+.glass { background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(20px) saturate(1.7); -webkit-backdrop-filter: blur(20px) saturate(1.7); }
+.dashed-item { outline: 2px dashed #94a3b8; outline-offset: 3px; }
+.icon { fill: currentColor; flex: none; }
+
+input[type="checkbox"].toggle { appearance: none; -webkit-appearance: none; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; } }
+.no-scrollbar{scrollbar-width:none}.no-scrollbar::-webkit-scrollbar{display:none}

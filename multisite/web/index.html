@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="/multisite/logo.png">
+  <title>Espace de gestion · Ma Base Connectée</title>
+  <link rel="stylesheet" href="/multisite/portal.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="rail">
+      <div class="brand"><img class="logo" src="/multisite/logo.png" alt="" width="34" height="34"><span>Ma Base Connectée<small>Espace de gestion</small></span></div>
+      <div id="base-card" class="base-card" hidden>
+        <div class="base-text"><span class="number"></span><span class="city"></span><span class="role"></span></div>
+        <label id="site-label" class="base-switch" hidden>Changer de base<select id="site"></select></label>
+      </div>
+      <nav id="menu" class="menu" aria-label="Rubriques de gestion"></nav>
+      <div class="account">
+        <a id="login" class="login" href="/multisite/auth/start">Se connecter avec ProConnect</a>
+        <a class="signout" href="/multisite/cms/">Essayer l’éditeur visuel</a>
+        <button hidden id="logout" class="signout">Se déconnecter</button>
+      </div>
+    </aside>
+    <main id="main" tabindex="-1">
+      <header id="page-title" class="page-title"></header>
+      <p id="status" class="status" role="status"></p>
+      <div id="directory"></div>
+      <div id="desk"></div>
+    </main>
+  </div>
+  <nav id="tabbar" class="tabbar" aria-label="Rubriques" hidden></nav>
+  <div id="sheet" class="sheet" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/multisite/icons.js" defer></script>
+  <script src="/multisite/portal.js" defer></script>
+</body>
+</html>

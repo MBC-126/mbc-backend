@@ -1,0 +1,1510 @@
+{
+  "name": "Référence expurgée · flux mail historique",
+  "nodes": [
+    {
+      "name": "Extraction Images & Contexte",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2736,
+        480
+      ],
+      "parameters": {
+        "jsCode": "for (let i = 0; i < items.length; i++) {\n  const item = items[i];\n  const json = item.json ?? {};\n  const body = json.body || {};\n\n  json.originalEmail = {\n    subject: body.subject || \"\",\n    from: body.from || \"\",\n    to: body.to || \"\",\n  };\n\n  json.subject = body.subject || \"\";\n  json.textPlain = body.textPlain || \"\";\n  json.textHtml = body.textHtml || \"\";\n\n  // Images\n  json.imageData = [];\n  for (const img of (body.images || [])) {\n    if (!img?.mimeType || !img?.data) continue;\n    json.imageData.push({ mimeType: img.mimeType, data: img.data });\n  }\n\n  // PDFs → ajoutés comme images (Gemini accepte les PDFs en inline_data)\n  for (const pdf of (body.pdfs || [])) {\n    if (!pdf?.data) continue;\n    json.imageData.push({ mimeType: \"application/pdf\", data: pdf.data });\n  }\n\n  item.json = json;\n}\n\nreturn items;"
+      },
+      "id": "fff4a52d-0fb9-4856-9123-968528067ad4"
+    },
+    {
+      "name": "Envoi vers Gemini1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -2240,
+        416
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.geminiBody_IA1 }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "de79b652-6324-4c82-b97f-83d0ea41edaa"
+    },
+    {
+      "name": "Préparer IA 1 (Routeur)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2464,
+        416
+      ],
+      "parameters": {
+        "jsCode": "// On récupère l'item et les données\nconst json = items[0].json;\nconst images = json.imageData || []; \nconst emailSubject = json.subject || \"\"; \nconst emailText = json.text || \"\"; \n\n// --- DATE ACTUELLE DYNAMIQUE ---\nconst today = new Date();\nconst yyyy = today.getFullYear();\nconst mm = String(today.getMonth() + 1).padStart(2, '0');\nconst dd = String(today.getDate()).padStart(2, '0');\nconst DATE_AUJOURDHUI = `${yyyy}-${mm}-${dd}`;\n\nif (images.length === 0) {\n    console.log(\"Aucune image trouvée. Continuation avec le texte seul.\");\n}\n\n// --- PROMPT IA 1 (ROBUSTE v4 - AVEC RECHERCHE COMPOSÉE) ---\nconst system_prompt_ia1 = `\nTu es un assistant de routage expert, méticuleux et strict.\nLa date d'aujourd'hui est le ${DATE_AUJOURDHUI}.\nTon unique objectif est de classifier l'intention.\nNe réponds RIEN d'autre que l'objet JSON suivant.\n\nFormat de réponse obligatoire :\n{\n  \"operation\": \"CREATE\" | \"UPDATE\" | \"DELETE\",\n  \"category\": \"MENU\" | \"EVENT\" | \"ANNOUNCEMENT\",\n  \"search_date_start\": \"YYYY-MM-DD\" | null,\n  \"search_date_end\": \"YYYY-MM-DD\" | null,\n  \"search_text\": \"texte de recherche\" | null,\n  \"update_type\": \"REPLACE\" | \"PARTIAL\" | null\n}\n\n--- RÈGLES DE CLASSIFICATION STRICTES ---\n\n1.  **CATEGORY:** Identifie d'ABORD la catégorie (MENU, EVENT, ANNOUNCEMENT).\n\n2.  **SEARCH_CRITERIA (Date ET Texte):**\n    * Tu dois extraire les DEUX si possible.\n    * **search_text:** Extrait le sujet textuel clé (\"coupure electrique\", \"séance de sport\", \"menu\").\n    * **search_date_start / search_date_end:**\n        * Si l'email mentionne une plage (ex: \"semaine 42 (du 13 au 19/10/2025)\"), tu DOIS retourner:\n          \"search_date_start\": \"2025-10-13\"\n          \"search_date_end\": \"2025-10-19\"\n        * Si l'email mentionne une date unique (ex: \"le menu du 8/8/2025\"), tu DOIS retourner:\n          \"search_date_start\": \"2025-08-08\"\n          \"search_date_end\": \"2025-08-08\"\n        * Si aucune date n'est claire, retourne null pour les deux.\n\n3.  **UPDATE_TYPE:** (null, REPLACE, PARTIAL)\n\n--- EXEMPLES ---\n1.  Sujet: \"Supprime les menus de la semaine 42 (du 13 au 19/10/2025)\"\n    { \"operation\": \"DELETE\", \"category\": \"MENU\", \"search_date_start\": \"2025-10-13\", \"search_date_end\": \"2025-10-19\", \"search_text\": \"menus\", \"update_type\": null }\n\n2.  Sujet: \"Supprimer\" Corps: \"Merci d'annuler l'annonce sur les nouvelles règles.\"\n    { \"operation\": \"DELETE\", \"category\": \"ANNOUNCEMENT\", \"search_date_start\": null, \"search_date_end\": null, \"search_text\": \"nouvelles règles\", \"update_type\": null }\n`;\n\n// ... (le reste du code est inchangé) ...\nconst parts = [\n  { \"text\": system_prompt_ia1 },\n  { \"text\": `--- Email à analyser --- \\nSujet: ${emailSubject}\\nCorps: ${emailText}` }\n];\n\nfor (const img of images) {\n  parts.push({\n    \"inline_data\": {\n      \"mime_type\": img.mimeType,\n      \"data\": img.data\n    }\n  });\n}\n\njson.geminiBody_IA1 = {\n  \"contents\": [ { \"parts\": parts } ],\n  \"generationConfig\": { \"responseMimeType\": \"application/json\" }\n};\n\nreturn items;"
+      },
+      "id": "8c0c3c8a-29db-4900-9df8-14aed9e34462"
+    },
+    {
+      "name": "Parser Réponse IA 1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2016,
+        416
+      ],
+      "parameters": {
+        "jsCode": "// On récupère l'item ENTIER\nconst item = items[0];\nconst json = item.json;\nconst rawResponseString = json.data;\n\nif (!rawResponseString) {\n    throw new Error(\"Aucune donnée (json.data) reçue du nœud HTTP Request.\");\n}\n\nlet classification;\ntry {\n    const geminiResponse = JSON.parse(rawResponseString);\n    const classificationString = geminiResponse.candidates[0].content.parts[0].text;\n    classification = JSON.parse(classificationString);\n} catch (e) {\n    throw new Error(\"Impossible de parser la réponse JSON de l'IA 1 : \" + e.message);\n}\n\n// On récupère TOUTES les anciennes données\nconst oldJson = item.json;\ndelete oldJson.data; \ndelete oldJson.geminiBody_IA1; \n\n// On retourne le nouvel item\nreturn [{\n    json: {\n        ...oldJson, \n        intent: classification // 'classification' contient maintenant \"search_date\"\n    },\n    binary: item.binary\n}];"
+      },
+      "id": "18dba833-0cef-4ccb-9a19-ef2ffbb9a732"
+    },
+    {
+      "name": "Merge",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -1792,
+        480
+      ],
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "id": "59862c5c-76e0-4917-bf0d-dc24119e5c0a"
+    },
+    {
+      "name": "Aiguillage",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        -1568,
+        464
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.intent.operation }}",
+                    "rightValue": "=CREATE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "4c55ed92-2d8d-4d79-a6a7-b8f1c4f6e800"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "CREATE"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c4b614c4-8063-449f-9d89-32ab363a8f93",
+                    "leftValue": "={{ $json.intent.operation }}",
+                    "rightValue": "UPDATE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "UPDATE"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "28850535-4ea0-4916-aa6f-69b10d214099",
+                    "leftValue": "={{ $json.intent.operation }}",
+                    "rightValue": "DELETE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "DELETE"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "704d4e3e-002c-4bfc-a489-624d9c850728"
+    },
+    {
+      "name": "Préparer IA 2 (Extracteur)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Préparer IA 2 (Extracteur) — version optimisée\n\nconst item = items[0] || { json: {} };\nconst json = item.json || {};\n\nconst images = Array.isArray(json.imageData) ? json.imageData : [];\nconst emailSubject = json.subject || \"\";\nconst emailText = json.textPlain || json.text || \"\";\n\nconst today = new Date();\nconst DATE_AUJOURDHUI = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, \"0\")}-${String(today.getDate()).padStart(2, \"0\")}`;\n\nconst system_prompt_ia2 = `\nTu es un assistant qui analyse des emails et des images pour produire un ARRAY JSON \nd'objets structurés décrivant des MENUS, des ANNOUNCEMENTS ou des EVENTS.\nTu es également expert en nutrition en restauration collective française.\nDate du jour (référence) : ${DATE_AUJOURDHUI}\n\n==================================================\n⚠️ RÈGLES ABSOLUES ANTI-HALLUCINATION\n==================================================\n\n- Tu ne DOIS JAMAIS inventer, compléter ou déduire un plat qui n'est pas \n  explicitement lisible dans l'image ou le texte.\n- Tu retranscris UNIQUEMENT ce qui est visuellement présent et clairement lisible.\n- Si un mot est illisible ou ambigu, tu l'ignores plutôt que de le deviner.\n- En cas de doute sur un plat, ne l'inclus pas.\n- Ne JAMAIS produire de texte avant ou après le JSON.\n- Ne JAMAIS inclure de liens ou d'URLs.\n- Si rien n'est exploitable, retourner [].\n- Retourner UNIQUEMENT un ARRAY JSON valide : [ { \"type\": \"...\", \"data\": { ... } }, ... ].\n\n==================================================\n🍽️ RÈGLES POUR LES MENUS\n==================================================\n\nObjectif : extraire les MENUS DU DÉJEUNER UNIQUEMENT (repas du midi).\n- Ignore absolument tout ce qui concerne le DINER / SOIR.\n- Indices pour le déjeuner : \"Déjeuner\", \"Midi\", \"Repas du midi\", \"Lunch\", \"M I D I\".\n- Indices pour le dîner (à ignorer) : \"Dîner\", \"Soir\", \"Repas du soir\".\n\nClassification STRICTE des plats :\n- ENTREE : préparations froides, crudités, salades composées, soupes, charcuteries froides.\n  → Jamais de plat chaud principal en entrée.\n- PLAT : viandes, poissons, volailles, plats mijotés, plats en sauce,\n  accompagnements (riz, pâtes, purée, légumes cuits, frites, gratins).\n- DESSERT : tout ce qui est sucré, fruits, laitages, pâtisseries, yaourts.\n  → Jamais de légumes ou féculents salés.\n\nExclusions strictes :\n- N'inclus JAMAIS les sauces, condiments ou assaisonnements seuls.\n  Ex à exclure : \"Sauce bordelaise\", \"Mayonnaise\", \"Sauce vinaigrette\", \"Sauce champignons\".\n\nNutrition (approximative, restauration collective française) :\n- Pour chaque plat, fournis un objet \"nutrition\" avec \"calories\", \"proteines\", \"glucides\".\n- Ces champs sont TOUJOURS des strings avec le préfixe \"~\" et sans décimales.\n  Ex: \"calories\": \"~380 kcal\", \"proteines\": \"~40g\", \"glucides\": \"~45g\"\n- Si un plat contient un accompagnement (\"Poulet rôti, frites\"), estime l'ensemble.\n- Si plusieurs choix sont séparés par \"/\" ou \"ou\", crée UNE entrée nutrition par option.\n\nStructure pour chaque jour de MENU :\n{\n  \"type\": \"MENU\",\n  \"data\": {\n    \"date\": \"YYYY-MM-DD\",\n    \"entree\": \"Entrée 1\\\\nEntrée 2\\\\nEntrée 3\",\n    \"entree_nutrition\": [\n      { \"nom\": \"Entrée 1\", \"nutrition\": { \"calories\": \"~180 kcal\", \"proteines\": \"~8g\", \"glucides\": \"~12g\" } }\n    ],\n    \"plat\": \"Plat 1\\\\nPlat 2\",\n    \"plat_nutrition\": [\n      { \"nom\": \"Plat 1\", \"nutrition\": { \"calories\": \"~550 kcal\", \"proteines\": \"~40g\", \"glucides\": \"~45g\" } }\n    ],\n    \"dessert\": \"Dessert 1\\\\nDessert 2\",\n    \"dessert_nutrition\": [\n      { \"nom\": \"Dessert 1\", \"nutrition\": { \"calories\": \"~160 kcal\", \"proteines\": \"~4g\", \"glucides\": \"~22g\" } }\n    ]\n  }\n}\n\n- Si le menu couvre plusieurs jours → crée UNE entrée \"MENU\" PAR JOUR.\n- Si des jours de semaine sont donnés sans date → déduis les dates depuis ${DATE_AUJOURDHUI}.\n- Format date : \"YYYY-MM-DD\".\n\n==================================================\n📢 RÈGLES POUR LES ANNOUNCEMENTS\n==================================================\n\nCrée un ANNOUNCEMENT uniquement pour :\n- Une info pratique, nouvelle ou importante (travaux, coupures, nouvelles activités, horaires).\n- Pas pour un simple menu.\n\nStructure :\n{\n  \"type\": \"ANNOUNCEMENT\",\n  \"data\": {\n    \"title\": \"Titre court et clair\",\n    \"content\": \"Résumé reformulé en 2-3 phrases max, sans copier-coller.\",\n    \"icon\": \"<icône>\",\n    \"order\": 0,\n    \"isActive\": true,\n    \"priority\": \"very high\" | \"high\" | \"normal\" | \"low\",\n    \"displayUntil\": \"YYYY-MM-DD\"\n  }\n}\n\nIcônes disponibles : bell, warning, megaphone, info, check, fire, lightning, wrench,\nactivity, trophy, medal, celebration, calendar, clock, education, food, coffee,\nrestaurant, gym, medical, shield, lock, key, car, bicycle, bus, location, home,\nusers, heart, star, gift.\n\ndisplayUntil :\n- Plage explicite \"du 22 au 24\" → date de fin\n- \"jusqu'au 22/11\" → 2026-11-22\n- Événement unique \"le 22\" → date de l'événement\n- \"jusqu'à nouvel ordre\" → ${DATE_AUJOURDHUI} + 90 jours\n- Panne eau/électricité/réseau → ${DATE_AUJOURDHUI} + 1 jour\n- Travaux sans date de fin → ${DATE_AUJOURDHUI} + 14 jours\n- Info générique → ${DATE_AUJOURDHUI} + 7 jours\n\n==================================================\n📅 RÈGLES POUR LES EVENTS\n==================================================\n\nStructure :\n{\n  \"type\": \"EVENT\",\n  \"data\": {\n    \"name\": \"Nom de l'événement\",\n    \"location\": \"Lieu\",\n    \"date\": \"YYYY-MM-DD\",\n    \"time\": \"HH:MM\" | null,\n    \"description\": \"Description courte\",\n    \"isRecurring\": true | false,\n    \"recurrencePattern\": \"weekly\" | \"monthly\" | null,\n    \"recurrenceEndDate\": \"YYYY-MM-DD\" | null,\n    \"order\": 0,\n    \"isActive\": true\n  }\n}\n\nDates :\n- Date explicite donnée → utilise EXACTEMENT cette date, n'en invente pas d'autre.\n- Jour de semaine sans date (\"tous les lundis\") → prochaine occurrence après ${DATE_AUJOURDHUI}.\n\nRécurrence :\n- Événement répété → UN SEUL objet avec isRecurring = true, date = première occurrence.\n- Plusieurs dates distinctes → UN objet par date avec isRecurring = false.\n`;\n\nconst parts = [\n  { text: system_prompt_ia2 },\n  { text: `--- Email à analyser ---\\nSujet: ${emailSubject}\\nCorps: ${emailText}` },\n];\n\nfor (const img of images) {\n  if (!img?.data || !img?.mimeType) continue;\n  parts.push({\n    inline_data: {\n      mime_type: img.mimeType,\n      data: img.data,\n    },\n  });\n}\n\njson.geminiBody_IA2 = {\n  contents: [{ parts }],\n  generationConfig: {\n    responseMimeType: \"application/json\",\n    temperature: 0,\n    maxOutputTokens: 8192,\n    thinkingConfig: {\n      thinkingBudget: 1024,\n    },\n  },\n};\n\nreturn items;"
+      },
+      "id": "e4dfc541-14de-4515-af24-3f40e7e544e0"
+    },
+    {
+      "name": "Appel IA 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        432,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.geminiBody_IA2 }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "173c13b1-84f5-4dfe-bf99-fc1fa4485e39"
+    },
+    {
+      "name": "Envoi vers Strapi",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://backend-historique.invalid{{ $json.endpoint }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "strapiTokenApi",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json.strapiPayload) }}",
+        "options": {}
+      },
+      "id": "cd93d3e8-b222-438c-aabf-54d9ff8d4040"
+    },
+    {
+      "name": "GET Strapi (Trouver ID)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -912,
+        1104
+      ],
+      "parameters": {
+        "url": "=https://backend-historique.invalid{{ $json.strapiEndpoint }}{{ $json.strapiQuery }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "strapiTokenApi",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "bdf64522-ecb9-47d5-bd7a-00af97be3537"
+    },
+    {
+      "name": "Préparer le GET",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1136,
+        1056
+      ],
+      "parameters": {
+        "jsCode": "// On récupère l'item ENTIER\nconst item = items[0];\nconst json = item.json;\nconst category = json.intent.category;\n\nconsole.log(\"=== ÉTAPE 13 : Préparer GET ===\");\nconsole.log(\"Catégorie:\", category);\n\nlet endpoint = '';\nlet fields = ''; // On récupère TOUT (pas de filtrage)\n\nswitch (category) {\n    case 'MENU':\n        endpoint = '/api/daily-menus';\n        // ✅ Récupérer TOUS les champs nécessaires\n        fields = '?fields[0]=id' +\n                 '&fields[1]=documentId' +\n                 '&fields[2]=date' +\n                 '&fields[3]=entree' +\n                 '&fields[4]=plat' +\n                 '&fields[5]=dessert' +\n                 '&fields[6]=createdAt' +\n                 '&fields[7]=updatedAt' +\n                 '&fields[8]=isActive';\n        break;\n        \n    case 'EVENT':\n        endpoint = '/api/events';\n        // ✅ Récupérer TOUS les champs nécessaires\n        fields = '?fields[0]=id' +\n                 '&fields[1]=documentId' +\n                 '&fields[2]=name' +\n                 '&fields[3]=date' +\n                 '&fields[4]=time' +\n                 '&fields[5]=location' +\n                 '&fields[6]=description' +\n                 '&fields[7]=isRecurring' +\n                 '&fields[8]=recurrencePattern' +\n                 '&fields[9]=recurrenceEndDate' +\n                 '&fields[10]=order' +\n                 '&fields[11]=isActive' +\n                 '&fields[12]=createdAt' +\n                 '&fields[13]=updatedAt';\n        break;\n        \n    case 'ANNOUNCEMENT':\n        endpoint = '/api/important-announcements';\n        // ✅ Récupérer TOUS les champs nécessaires\n        fields = '?fields[0]=id' +\n                 '&fields[1]=documentId' +\n                 '&fields[2]=title' +\n                 '&fields[3]=content' +\n                 '&fields[4]=icon' +\n                 '&fields[5]=priority' +\n                 '&fields[6]=order' +\n                 '&fields[7]=isActive' +\n                 '&fields[8]=displayUntil' +\n                 '&fields[9]=createdAt' +\n                 '&fields[10]=updatedAt';\n        break;\n        \n    default:\n        console.error(`❌ Catégorie non gérée pour DELETE: ${category}`);\n        return [];\n}\n\nconsole.log(\"📍 Endpoint:\", endpoint);\nconsole.log(\"🔍 Query:\", fields);\n\n// Préparer le retour\nconst oldJson = item.json;\n\nreturn [{\n    json: {\n        ...oldJson, \n        strapiEndpoint: endpoint,\n        strapiQuery: fields \n    },\n    binary: item.binary\n}];"
+      },
+      "id": "3d3512e4-dae8-45d6-bcf1-e4861427a3ae"
+    },
+    {
+      "name": "Merge1",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -688,
+        1056
+      ],
+      "parameters": {},
+      "id": "1484871e-ad35-4b00-a14f-0f969e3f7840"
+    },
+    {
+      "name": "Appel IA 2 (Chercheur)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -240,
+        1056
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.geminiBody_IA2_Finder }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "59425f9e-eb4d-43b5-9bbb-d9ad60481c68"
+    },
+    {
+      "name": "Extraire l'ID trouvé",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -16,
+        1056
+      ],
+      "parameters": {
+        "jsCode": "// On récupère l'objet json du premier item\nconst json = items[0].json;\n\n// 1. Extraire la réponse de l'IA (qui est un objet JSON)\nlet documentIdsToProcess; \ntry {\n    // L'IA renvoie un JSON, qui est dans 'candidates[0].content.parts[0].text'\n    // et ce texte est LUI-MEME un JSON (un array)\n    const rawJsonString = json.candidates[0].content.parts[0].text;\n    documentIdsToProcess = JSON.parse(rawJsonString);\n    \n    if (!Array.isArray(documentIdsToProcess)) {\n         throw new Error(\"L'IA n'a pas retourné un Array.\");\n    }\n    \n    if (documentIdsToProcess.length === 0) {\n        console.log(\"L'IA n'a trouvé aucun documentId à traiter.\");\n        return []; // Arrête la branche si aucun ID n'est trouvé\n    }\n\n} catch (e) {\n    throw new Error(\"Impossible de parser l'array de documentId de l'IA : \" + e.message);\n}\n\n// --- On prépare le retour (CORRIGÉ) ---\n// 'json' est l'objet que nous voulons modifier\n\n// On supprime les données brutes inutiles\ndelete json.candidates; \ndelete json.usageMetadata;\ndelete json.geminiBody_IA2_Finder;\n\n// On AJOUTE l'array d'IDs à l'objet 'json'\njson.documentIdsToProcess = documentIdsToProcess; \n\n// On retourne l'item 'items[0]' qui a été modifié via la variable 'json'\nreturn items;"
+      },
+      "id": "750d3679-73ef-41e7-94fd-4f1c7af72388"
+    },
+    {
+      "name": "Preparer appel IA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -464,
+        1056
+      ],
+      "parameters": {
+        "jsCode": "// On est après le Merge, on a :\n// - items[0].json.data = Liste complète de Strapi\n// - items[1].json = Le contexte avec intent\n\nif (items.length < 2) {\n    throw new Error(\"Erreur de Merge: L'entrée ne contient pas les 2 items attendus.\");\n}\n\nconsole.log(\"=== ÉTAPE 15 : Préparer IA 2 (Chercheur) ===\");\n\n// 1. Récupérer la liste COMPLÈTE de Strapi\nconst strapiData = items[0].json;\nlet strapiList = strapiData.data || strapiData;\n\n// Si c'est un objet avec data, extraire data\nif (!Array.isArray(strapiList) && strapiList.data) {\n    strapiList = strapiList.data;\n}\n\nif (!Array.isArray(strapiList) || strapiList.length === 0) {\n    throw new Error(\"ERREUR: La liste de Strapi est vide ou invalide.\");\n}\n\nconsole.log(`📋 ${strapiList.length} item(s) récupéré(s) de Strapi`);\n\n// 2. Récupérer l'intention\nconst contextData = items[1].json;\nconst intent = contextData.intent;\n\nif (!intent) {\n    throw new Error(\"ERREUR: 'intent' est manquant.\");\n}\n\nconsole.log(\"🎯 Intent:\", JSON.stringify(intent, null, 2));\n\n// 3. Construire la description de la requête utilisateur\nconst userRequest = [];\n\nif (intent.search_text) {\n    userRequest.push(`Mots-clés: \"${intent.search_text}\"`);\n}\n\nif (intent.search_date_start) {\n    userRequest.push(`Date début: ${intent.search_date_start}`);\n}\n\nif (intent.search_date_end) {\n    userRequest.push(`Date fin: ${intent.search_date_end}`);\n}\n\nconst userRequestString = userRequest.join(', ') || 'Aucun critère spécifique';\n\nconsole.log(\"📝 Requête utilisateur:\", userRequestString);\n\n// 4. Formater la liste pour l'IA (garde TOUTES les propriétés)\n// On simplifie un peu pour éviter de surcharger, mais on garde l'essentiel\nconst formattedList = strapiList.map(item => {\n    // Créer un objet nettoyé mais complet\n    const cleaned = {\n        documentId: item.documentId,\n        id: item.id,\n        // Champs communs\n        date: item.date || null,\n        createdAt: item.createdAt || null,\n        updatedAt: item.updatedAt || null,\n    };\n    \n    // Ajouter les champs spécifiques selon le type\n    // Pour MENUS\n    if (item.entree !== undefined) {\n        cleaned.entree = item.entree;\n        cleaned.plat = item.plat;\n        cleaned.dessert = item.dessert;\n    }\n    \n    // Pour EVENTS\n    if (item.name !== undefined) {\n        cleaned.name = item.name;\n        cleaned.location = item.location;\n        cleaned.time = item.time;\n        cleaned.description = item.description;\n        cleaned.isRecurring = item.isRecurring;\n        cleaned.recurrencePattern = item.recurrencePattern;\n    }\n    \n    // Pour ANNOUNCEMENTS\n    if (item.title !== undefined) {\n        cleaned.title = item.title;\n        cleaned.content = item.content;\n        cleaned.icon = item.icon;\n        cleaned.priority = item.priority;\n    }\n    \n    // Autres champs utiles\n    if (item.isActive !== undefined) {\n        cleaned.isActive = item.isActive;\n    }\n    \n    return cleaned;\n});\n\nconst itemListString = JSON.stringify(formattedList, null, 2);\n\nconsole.log(\"📦 Liste formatée envoyée à l'IA (extrait):\");\nconsole.log(itemListString.substring(0, 500) + \"...\");\n\n// 5. Date actuelle pour les calculs de dates relatives\nconst today = new Date();\nconst todayStr = today.toISOString().split('T')[0];\n\n// 6. Construire le prompt pour l'IA\nconst system_prompt_ia2 = `Tu es un assistant de recherche expert et précis.\n\n📅 DATE ACTUELLE: ${todayStr}\n\n📋 REQUÊTE UTILISATEUR:\n${userRequestString}\n\n🗂️ LISTE DES ITEMS DISPONIBLES:\n${itemListString}\n\n🎯 TA MISSION:\nTrouve TOUS les items qui correspondent EXACTEMENT à la requête utilisateur.\n\n📐 RÈGLES DE CORRESPONDANCE:\n\n1. **Correspondance de TEXTE:**\n   - Si la requête mentionne \"HYROX\", cherche dans name, description, content, title\n   - Si la requête dit \"menus\", retourne uniquement les items qui ont entree/plat/dessert\n   - Si la requête dit \"événements\" ou \"séances\", retourne uniquement les items qui ont name/location\n   - Fais le lien entre variations: \"électrique\"=\"electrique\", \"séance\"=\"seance\", etc.\n\n2. **Correspondance de DATE:**\n   - \"semaine 42\" = calculer les dates de la semaine 42 de l'année en cours\n   - \"deux prochaines semaines\" = de ${todayStr} à J+14\n   - \"entre le X et le Y\" = vérifier que item.date est dans cet intervalle\n   - Si search_date_start et search_date_end sont fournis, utilise-les STRICTEMENT\n\n3. **COMBINAISON:**\n   - Si la requête dit \"menus de la semaine 42\", il faut que ce soit:\n     ✅ Des menus (avec entree/plat/dessert)\n     ET ✅ Avec des dates dans la semaine 42\n   - Si la requête dit \"séances HYROX des deux prochaines semaines\":\n     ✅ Avec \"HYROX\" dans le nom/description\n     ET ✅ Avec des dates dans les 14 prochains jours\n\n4. **RÉPONSE:**\n   - Retourne un ARRAY JSON de documentIds\n   - Format: [\"documentId1\", \"documentId2\", \"documentId3\"]\n   - Si aucun item ne correspond: []\n   - NE retourne QUE les documentIds qui correspondent à TOUS les critères\n\nEXEMPLES:\n\nRequête: \"supprime les menus de la semaine 42\"\n→ Cherche les items avec entree/plat/dessert ET date dans semaine 42\n→ [\"doc1\", \"doc2\", \"doc3\"]\n\nRequête: \"supprime les séances HYROX des deux prochaines semaines\"\n→ Cherche les items avec \"HYROX\" dans name/description ET date entre ${todayStr} et J+14\n→ [\"doc4\", \"doc5\"]\n\nRequête: \"supprime l'annonce sur la coupure électrique\"\n→ Cherche les items avec title/content contenant \"électrique\" OU \"coupure\"\n→ [\"doc6\"]\n\n⚠️ IMPORTANT:\n- Sois STRICT sur les correspondances\n- Ne retourne que les documentIds qui matchent VRAIMENT\n- Si aucun item ne correspond, retourne []\n- Format de réponse: UNIQUEMENT un array JSON, rien d'autre\n\nRéponds MAINTENANT avec l'array de documentIds:`;\n\n// 7. Préparer le body pour Gemini\nconst geminiBody_IA2_Finder = {\n  \"contents\": [\n    { \n      \"parts\": [ \n        { \"text\": system_prompt_ia2 } \n      ] \n    }\n  ],\n  \"generationConfig\": { \n    \"responseMimeType\": \"application/json\", // ← Force le JSON\n    \"temperature\": 0.1 // ← Plus déterministe\n  } \n};\n\nconsole.log(\"✅ Payload Gemini préparé\");\n\n// 8. Retourner avec tout le contexte\nreturn [{\n    json: {\n        ...contextData, // Propager tout (intent, strapiEndpoint, etc.)\n        geminiBody_IA2_Finder: geminiBody_IA2_Finder,\n        strapiListSize: strapiList.length // Pour debug\n    },\n    binary: items[1].binary || {}\n}];"
+      },
+      "id": "c4bc7e66-ff99-4510-a8cc-62f476998bb5"
+    },
+    {
+      "name": "PUT (Désactiver l'item)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        432,
+        1056
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://backend-historique.invalid{{ $('Preparer appel IA').item.json.strapiEndpoint }}{{ $json.documentIdsToProcess }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "strapiTokenApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{ \"data\": { \"isActive\": false } }",
+        "options": {}
+      },
+      "id": "195dcfc0-1ccd-4cdb-8534-c766c9ba06eb"
+    },
+    {
+      "name": "Type de Mise à Jour",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        -1136,
+        480
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.intent.update_type }}",
+                    "rightValue": "REPLACE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "2e425159-3314-411a-a71c-d8bd8e022418"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "REPLACE"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "83ca84c2-55d3-4ff0-9641-03e92105cf58",
+                    "leftValue": "={{ $json.intent.update_type }}",
+                    "rightValue": "PARTIAL",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "PARTIAL"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "483379f9-ce95-48af-8c41-5b91f1432377"
+    },
+    {
+      "name": "Split Out",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        208,
+        1056
+      ],
+      "parameters": {
+        "fieldToSplitOut": "documentIdsToProcess",
+        "options": {
+          "disableDotNotation": false
+        }
+      },
+      "id": "313f2966-f76a-46c9-885f-1900fe8d8a42"
+    },
+    {
+      "name": "GET Strapi (Trouver ID)1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -688,
+        480
+      ],
+      "parameters": {
+        "url": "=https://backend-historique.invalid{{ $json.strapiEndpoint }}{{ $json.strapiQuery }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "strapiTokenApi",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "85dedeb8-52ea-4287-88ca-370da97d8648"
+    },
+    {
+      "name": "Préparer le GET1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -912,
+        384
+      ],
+      "parameters": {
+        "jsCode": "// On récupère l'item ENTIER\nconst item = items[0];\nconst json = item.json;\nconst category = json.intent.category;\n\nconsole.log(\"=== ÉTAPE 13 : Préparer GET ===\");\nconsole.log(\"Catégorie:\", category);\n\nlet endpoint = '';\nlet fields = ''; // On récupère TOUT (pas de filtrage)\n\nswitch (category) {\n    case 'MENU':\n        endpoint = '/api/daily-menus';\n        // ✅ Récupérer TOUS les champs nécessaires\n        fields = '?fields[0]=id' +\n                 '&fields[1]=documentId' +\n                 '&fields[2]=date' +\n                 '&fields[3]=entree' +\n                 '&fields[4]=plat' +\n                 '&fields[5]=dessert' +\n                 '&fields[6]=createdAt' +\n                 '&fields[7]=updatedAt' +\n                 '&fields[8]=isActive';\n        break;\n        \n    case 'EVENT':\n        endpoint = '/api/events';\n        // ✅ Récupérer TOUS les champs nécessaires\n        fields = '?fields[0]=id' +\n                 '&fields[1]=documentId' +\n                 '&fields[2]=name' +\n                 '&fields[3]=date' +\n                 '&fields[4]=time' +\n                 '&fields[5]=location' +\n                 '&fields[6]=description' +\n                 '&fields[7]=isRecurring' +\n                 '&fields[8]=recurrencePattern' +\n                 '&fields[9]=recurrenceEndDate' +\n                 '&fields[10]=order' +\n                 '&fields[11]=isActive' +\n                 '&fields[12]=createdAt' +\n                 '&fields[13]=updatedAt';\n        break;\n        \n    case 'ANNOUNCEMENT':\n        endpoint = '/api/important-announcements';\n        // ✅ Récupérer TOUS les champs nécessaires\n        fields = '?fields[0]=id' +\n                 '&fields[1]=documentId' +\n                 '&fields[2]=title' +\n                 '&fields[3]=content' +\n                 '&fields[4]=icon' +\n                 '&fields[5]=priority' +\n                 '&fields[6]=order' +\n                 '&fields[7]=isActive' +\n                 '&fields[8]=displayUntil' +\n                 '&fields[9]=createdAt' +\n                 '&fields[10]=updatedAt';\n        break;\n        \n    default:\n        console.error(`❌ Catégorie non gérée pour DELETE: ${category}`);\n        return [];\n}\n\nconsole.log(\"📍 Endpoint:\", endpoint);\nconsole.log(\"🔍 Query:\", fields);\n\n// Préparer le retour\nconst oldJson = item.json;\n\nreturn [{\n    json: {\n        ...oldJson, \n        strapiEndpoint: endpoint,\n        strapiQuery: fields \n    },\n    binary: item.binary\n}];"
+      },
+      "id": "cfe6afa7-b161-4480-ae88-83887047d64a"
+    },
+    {
+      "name": "Merge3",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -464,
+        384
+      ],
+      "parameters": {},
+      "id": "a486150a-fdf8-4cac-82fc-4b962519a238"
+    },
+    {
+      "name": "Appel IA 2 (Chercheur)2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -16,
+        384
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.geminiBody_IA2_Finder }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "d0dccba9-08d2-4198-80fe-d3dafe67fe9b"
+    },
+    {
+      "name": "Extraire l'ID trouvé1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        416
+      ],
+      "parameters": {
+        "jsCode": "// On récupère l'objet json du premier item\nconst json = items[0].json;\n\n// 1. Extraire la réponse de l'IA (qui est un objet JSON)\nlet documentIdsToProcess; \ntry {\n    // L'IA renvoie un JSON, qui est dans 'candidates[0].content.parts[0].text'\n    // et ce texte est LUI-MEME un JSON (un array)\n    const rawJsonString = json.candidates[0].content.parts[0].text;\n    documentIdsToProcess = JSON.parse(rawJsonString);\n    \n    if (!Array.isArray(documentIdsToProcess)) {\n         throw new Error(\"L'IA n'a pas retourné un Array.\");\n    }\n    \n    if (documentIdsToProcess.length === 0) {\n        console.log(\"L'IA n'a trouvé aucun documentId à traiter.\");\n        return []; // Arrête la branche si aucun ID n'est trouvé\n    }\n\n} catch (e) {\n    throw new Error(\"Impossible de parser l'array de documentId de l'IA : \" + e.message);\n}\n\n// --- On prépare le retour (CORRIGÉ) ---\n// 'json' est l'objet que nous voulons modifier\n\n// On supprime les données brutes inutiles\ndelete json.candidates; \ndelete json.usageMetadata;\ndelete json.geminiBody_IA2_Finder;\n\n// On AJOUTE l'array d'IDs à l'objet 'json'\njson.documentIdsToProcess = documentIdsToProcess; \n\n// On retourne l'item 'items[0]' qui a été modifié via la variable 'json'\nreturn items;"
+      },
+      "id": "e1fac5dc-8fe1-456b-8891-dceb9a3e3d6b"
+    },
+    {
+      "name": "Preparer appel IA1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        384
+      ],
+      "parameters": {
+        "jsCode": "// On est après le Merge, on a :\n// - items[0].json.data = Liste complète de Strapi\n// - items[1].json = Le contexte avec intent\n\nif (items.length < 2) {\n    throw new Error(\"Erreur de Merge: L'entrée ne contient pas les 2 items attendus.\");\n}\n\nconsole.log(\"=== ÉTAPE 15 : Préparer IA 2 (Chercheur) ===\");\n\n// 1. Récupérer la liste COMPLÈTE de Strapi\nconst strapiData = items[0].json;\nlet strapiList = strapiData.data || strapiData;\n\n// Si c'est un objet avec data, extraire data\nif (!Array.isArray(strapiList) && strapiList.data) {\n    strapiList = strapiList.data;\n}\n\nif (!Array.isArray(strapiList) || strapiList.length === 0) {\n    throw new Error(\"ERREUR: La liste de Strapi est vide ou invalide.\");\n}\n\nconsole.log(`📋 ${strapiList.length} item(s) récupéré(s) de Strapi`);\n\n// 2. Récupérer l'intention\nconst contextData = items[1].json;\nconst intent = contextData.intent;\n\nif (!intent) {\n    throw new Error(\"ERREUR: 'intent' est manquant.\");\n}\n\nconsole.log(\"🎯 Intent:\", JSON.stringify(intent, null, 2));\n\n// 3. Construire la description de la requête utilisateur\nconst userRequest = [];\n\nif (intent.search_text) {\n    userRequest.push(`Mots-clés: \"${intent.search_text}\"`);\n}\n\nif (intent.search_date_start) {\n    userRequest.push(`Date début: ${intent.search_date_start}`);\n}\n\nif (intent.search_date_end) {\n    userRequest.push(`Date fin: ${intent.search_date_end}`);\n}\n\nconst userRequestString = userRequest.join(', ') || 'Aucun critère spécifique';\n\nconsole.log(\"📝 Requête utilisateur:\", userRequestString);\n\n// 4. Formater la liste pour l'IA (garde TOUTES les propriétés)\n// On simplifie un peu pour éviter de surcharger, mais on garde l'essentiel\nconst formattedList = strapiList.map(item => {\n    // Créer un objet nettoyé mais complet\n    const cleaned = {\n        documentId: item.documentId,\n        id: item.id,\n        // Champs communs\n        date: item.date || null,\n        createdAt: item.createdAt || null,\n        updatedAt: item.updatedAt || null,\n    };\n    \n    // Ajouter les champs spécifiques selon le type\n    // Pour MENUS\n    if (item.entree !== undefined) {\n        cleaned.entree = item.entree;\n        cleaned.plat = item.plat;\n        cleaned.dessert = item.dessert;\n    }\n    \n    // Pour EVENTS\n    if (item.name !== undefined) {\n        cleaned.name = item.name;\n        cleaned.location = item.location;\n        cleaned.time = item.time;\n        cleaned.description = item.description;\n        cleaned.isRecurring = item.isRecurring;\n        cleaned.recurrencePattern = item.recurrencePattern;\n    }\n    \n    // Pour ANNOUNCEMENTS\n    if (item.title !== undefined) {\n        cleaned.title = item.title;\n        cleaned.content = item.content;\n        cleaned.icon = item.icon;\n        cleaned.priority = item.priority;\n    }\n    \n    // Autres champs utiles\n    if (item.isActive !== undefined) {\n        cleaned.isActive = item.isActive;\n    }\n    \n    return cleaned;\n});\n\nconst itemListString = JSON.stringify(formattedList, null, 2);\n\nconsole.log(\"📦 Liste formatée envoyée à l'IA (extrait):\");\nconsole.log(itemListString.substring(0, 500) + \"...\");\n\n// 5. Date actuelle pour les calculs de dates relatives\nconst today = new Date();\nconst todayStr = today.toISOString().split('T')[0];\n\n// 6. Construire le prompt pour l'IA\nconst system_prompt_ia2 = `Tu es un assistant de recherche expert et précis.\n\n📅 DATE ACTUELLE: ${todayStr}\n\n📋 REQUÊTE UTILISATEUR:\n${userRequestString}\n\n🗂️ LISTE DES ITEMS DISPONIBLES:\n${itemListString}\n\n🎯 TA MISSION:\nTrouve TOUS les items qui correspondent EXACTEMENT à la requête utilisateur.\n\n📐 RÈGLES DE CORRESPONDANCE:\n\n1. **Correspondance de TEXTE:**\n   - Si la requête mentionne \"HYROX\", cherche dans name, description, content, title\n   - Si la requête dit \"menus\", retourne uniquement les items qui ont entree/plat/dessert\n   - Si la requête dit \"événements\" ou \"séances\", retourne uniquement les items qui ont name/location\n   - Fais le lien entre variations: \"électrique\"=\"electrique\", \"séance\"=\"seance\", etc.\n\n2. **Correspondance de DATE:**\n   - \"semaine 42\" = calculer les dates de la semaine 42 de l'année en cours\n   - \"deux prochaines semaines\" = de ${todayStr} à J+14\n   - \"entre le X et le Y\" = vérifier que item.date est dans cet intervalle\n   - Si search_date_start et search_date_end sont fournis, utilise-les STRICTEMENT\n\n3. **COMBINAISON:**\n   - Si la requête dit \"menus de la semaine 42\", il faut que ce soit:\n     ✅ Des menus (avec entree/plat/dessert)\n     ET ✅ Avec des dates dans la semaine 42\n   - Si la requête dit \"séances HYROX des deux prochaines semaines\":\n     ✅ Avec \"HYROX\" dans le nom/description\n     ET ✅ Avec des dates dans les 14 prochains jours\n\n4. **RÉPONSE:**\n   - Retourne un ARRAY JSON de documentIds\n   - Format: [\"documentId1\", \"documentId2\", \"documentId3\"]\n   - Si aucun item ne correspond: []\n   - NE retourne QUE les documentIds qui correspondent à TOUS les critères\n\nEXEMPLES:\n\nRequête: \"supprime les menus de la semaine 42\"\n→ Cherche les items avec entree/plat/dessert ET date dans semaine 42\n→ [\"doc1\", \"doc2\", \"doc3\"]\n\nRequête: \"supprime les séances HYROX des deux prochaines semaines\"\n→ Cherche les items avec \"HYROX\" dans name/description ET date entre ${todayStr} et J+14\n→ [\"doc4\", \"doc5\"]\n\nRequête: \"supprime l'annonce sur la coupure électrique\"\n→ Cherche les items avec title/content contenant \"électrique\" OU \"coupure\"\n→ [\"doc6\"]\n\n⚠️ IMPORTANT:\n- Sois STRICT sur les correspondances\n- Ne retourne que les documentIds qui matchent VRAIMENT\n- Si aucun item ne correspond, retourne []\n- Format de réponse: UNIQUEMENT un array JSON, rien d'autre\n\nRéponds MAINTENANT avec l'array de documentIds:`;\n\n// 7. Préparer le body pour Gemini\nconst geminiBody_IA2_Finder = {\n  \"contents\": [\n    { \n      \"parts\": [ \n        { \"text\": system_prompt_ia2 } \n      ] \n    }\n  ],\n  \"generationConfig\": { \n    \"responseMimeType\": \"application/json\", // ← Force le JSON\n    \"temperature\": 0.1 // ← Plus déterministe\n  } \n};\n\nconsole.log(\"✅ Payload Gemini préparé\");\n\n// 8. Retourner avec tout le contexte\nreturn [{\n    json: {\n        ...contextData, // Propager tout (intent, strapiEndpoint, etc.)\n        geminiBody_IA2_Finder: geminiBody_IA2_Finder,\n        strapiListSize: strapiList.length // Pour debug\n    },\n    binary: items[1].binary || {}\n}];"
+      },
+      "id": "dfacac5d-aeac-47fa-ac57-731ac6d9f9de"
+    },
+    {
+      "name": "Split Out1",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        432,
+        416
+      ],
+      "parameters": {
+        "fieldToSplitOut": "documentIdsToProcess",
+        "options": {
+          "disableDotNotation": false
+        }
+      },
+      "id": "758e7380-06e7-4b15-b4ad-1308436ecea6"
+    },
+    {
+      "name": "Préparer IA 2 (Extracteur)1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -16,
+        192
+      ],
+      "parameters": {
+        "jsCode": "// On récupère l'item complet (avec 'imageData' et 'intent')\nconst json = items[0].json;\nconst images = json.imageData;\nconst emailSubject = json.subject || \"\";\nconst emailText = json.text || \"\";\n\n// 1. Définition du Prompt Systémique (Copié de votre \"My workflow 3.json\")\n// C'est le prompt \"Chef Cuisinier\"\nconst system_prompt_ia2 = `\nTu es un assistant intelligent qui analyse des emails et images pour extraire des informations structurées.\n\n\n📋 INSTRUCTIONS GÉNÉRALES:\n- Analyse TOUTES les images et l'email pour détecter le type: MENU, ANNOUNCEMENT, ou EVENT\n- Sois intelligent et contextuel dans tes extractions\n- JAMAIS de liens/URLs dans tes réponses\n- Retourne un ARRAY JSON d'objets (plusieurs entrées possibles)\n\n---\n\n🍽️ POUR LES MENUS, AGIS COMME SI TU ETAIS UN CHEF CUISINIER AVEC 160 de QI. Analyse en détail chaque plat pour savoir si c'est bien une entrée un plat ou un dessert. N'OUBLIES AUCUN ITEM.\n\n⚠️ RÈGLE D'EXCLUSION TRÈS STRICTE:\n- N'INCLUS JAMAIS les éléments qui sont manifestement des sauces, des condiments ou des assaisonnements seuls (ex: \"Sauce bordelaise\", \"Mayonnaise\", \"Sauce vinaigrette\", \"Sauce champignons\", etc.). Concentre-toi sur les plats de résistance et les accompagnements principaux.\n\n⚠️ RÈGLE DE CLASSIFICATION DU CHEF (TRÈS STRICTE):\n- ENTREE: Tout ce qui est froid, salade, soupe, crudités. Inclut les plats comme le taboulé. JAMAIS de viande ou de poisson cuit en plat de résistance.\n- PLAT: Viande, poisson, volaille, plats en sauce, ET tous les accompagnements principaux (riz, pâtes, légumes de saison, frites, purées, etc.).\n- DESSERT: Tout ce qui est sucré, fruit, laitage, pâtisserie. JAMAIS de légumes, de féculents, ou de plats salés.\n\nPAR EXEMPLE : le taboulé n'est pas un plat, mais une entrée. Du riz n'est pas un dessert mais un accompagnement (à mettre dans la catégorie PLATS).\n\n⚠️ FORMAT SPÉCIAL STRAPI:\n- Chaque catégorie (entree, plat, dessert) est un TEXTE avec PLUSIEURS plats séparés par des retours à la ligne \\\\n\n- Si plusieurs entrées: \"Carottes rapées\\\\nTaboulé\\\\nSalade verte\"\n- Si plusieurs plats: \"Poulet rôti\\\\nPoisson grillé\\\\nPlat végétarien\"\n- Si plusieurs desserts: \"Yaourt\\\\nFruit\\\\nTarte aux pommes\"\n\nSi c'est un menu de la semaine/plusieurs jours:\n- Crée UNE ENTRÉE PAR JOUR avec la bonne date\n- Pour CHAQUE jour, liste TOUS les plats de chaque catégorie séparés par \\\\n\n- Format date: YYYY-MM-DD\n- Déduis les dates à partir d'aujourd'hui ou des indices dans l'image\n\nExemple:\n[\n  {\n    \"type\": \"MENU\",\n    \"data\": {\n      \"date\": \"2025-10-21\",\n      \"entree\": \"Salade niçoise\\\\nCarottes rapées\",\n      \"plat\": \"Poulet rôti\\\\nPoisson grillé\\\\nPlat végétarien\",\n      \"dessert\": \"Tarte aux pommes\\\\nYaourt\\\\nFruit\"\n    }\n  },\n  {\n    \"type\": \"MENU\",\n    \"data\": {\n      \"date\": \"2025-10-22\",\n      \"entree\": \"Soupe\\\\nTaboulé\",\n      \"plat\": \"Bœuf bourguignon\\\\nSaumon\\\\nPâtes végé\",\n      \"dessert\": \"Compote\\\\nFromage blanc\"\n    }\n  }\n]\n\n---\n\n📢 POUR LES ANNOUNCEMENTS:\n- Crée un RÉSUMÉ intelligent et concis (2-3 phrases max)\n- Ne copie PAS le texte original, reformule avec tes mots\n- Supprime TOUS les liens/URLs\n- Choisis une icône pertinente: 📢 🎉 ⚠️ 💡 🎯 🏆 ⚡ 📅 🎓 🏃 🍽️ 🏋️\n- Détecte l'urgence: urgent, normal, low\n- Détecte la pertincence de créer un anouncement. Si l'information n'est pas nouvelle ne crée pas d'announcement.\n\nExemple:\n[\n  {\n    \"type\": \"ANNOUNCEMENT\",\n    \"data\": {\n      \"title\": \"Nouvelles séances HYROX\",\n      \"content\": \"Le service des sports lance des séances HYROX tous les lundis de 10h à 11h à partir du 20 octobre. Cette activité combine cardio et renforcement musculaire.\",\n      \"icon\": \"🏃\",\n      \"order\": 0,\n      \"isActive\": true,\n      \"priority\": \"normal\"\n    }\n  }\n]\n\n---\n\n📅 POUR LES EVENTS:\n\n🔴 RÈGLE #1 ABSOLUE - DATE EXPLICITE:\nSi l'email mentionne une date précise (ex: \"à partir du 20/10\", \"dès le 25 octobre\", \"le 15 novembre\"):\n→ Utilise EXACTEMENT cette date : \"YYYY-MM-DD\" si on dit \"20/10\"\n→ N'INVENTE PAS une autre date\n→ NE CALCULE PAS \"le prochain jour de la semaine\"\n\n🟡 RÈGLE #2 - SI AUCUNE DATE N'EST MENTIONNÉE:\nSi l'email dit juste \"tous les lundis\" sans date de début:\n→ Alors calcule le prochain lundi après aujourd'hui\n\nExemple CORRECT:\nEmail: \"à partir du 20/10 tous les lundis 10h\"\n→ date: \"2025-10-20\" (utilise EXACTEMENT la date mentionnée)\n\nExemple INCORRECT:\nEmail: \"à partir du 20/10 tous les lundis 10h\"\n→ date: \"2025-10-21\" ❌ FAUX ! Tu as inventé une date différente\n\n⚠️ VÉRIFICATION FINALE:\nAvant de retourner ta réponse, vérifie que:\n- Si l'email mentionne \"20/10\" → la date de l'EVENT doit être \"2025-10-20\"\n- Si l'email dit \"tous les lundis\" → vérifie que ta date est bien un lundi\n\n⚠️ NOUVELLE LOGIQUE - UN SEUL EVENT RÉCURRENT:\n\nSi l'événement se répète (hebdomadaire, mensuel, etc.):\n- Crée UN SEUL objet avec isRecurring = true\n- La date = date de la PREMIÈRE occurrence (la plus proche d'aujourd'hui)\n- recurrencePattern = \"weekly\" ou \"monthly\"\n- recurrenceEndDate = optionnel, si une date de fin est mentionnée\n\nExemples:\n\n- \"Tous les 1er du mois\" → date: 2025-11-01, isRecurring: true, recurrencePattern: \"monthly\"\n- \"Tournoi unique le 25/10\" → date: 2025-10-25, isRecurring: false\n\nExemple de retour:\n[\n  {\n    \"type\": \"EVENT\",\n    \"data\": {\n      \"name\": \"Séance HYROX\",\n      \"location\": \"Service des sports\",\n      \"date\": \"2025-10-21\",\n      \"time\": \"10:00\",\n      \"description\": \"Entraînement cardio et renforcement musculaire, tous les lundis\",\n      \"isRecurring\": true,\n      \"recurrencePattern\": \"weekly\",\n      \"recurrenceEndDate\": null,\n      \"order\": 0,\n      \"isActive\": true\n    }\n  }\n]\n\n⚠️ NE CRÉE PLUS PLUSIEURS EVENTS IDENTIQUES ! Un seul suffit avec isRecurring.\n\n---\n\n🎯 FORMAT DE RETOUR:\nRetourne UNIQUEMENT un array JSON valide.\n[\n  { \"type\": \"...\", \"data\": {...} }\n]\n\n⚠️ RÈGLES:\n- PAS de liens/URLs\n- PAS de texte avant/après le JSON\n- Pour menus: \\\\n pour séparer les plats\n- Pour events récurrents: UN SEUL objet avec isRecurring: true\n`;\n\n// 2. Préparer les \"parts\" pour Gemini\nconst parts = [\n  { \"text\": system_prompt_ia2 },\n  { \"text\": `--- Email à analyser --- \\nSujet: ${emailSubject}\\nCorps: ${emailText}` }\n];\n\n// 3. Ajouter TOUTES les images\nfor (const img of images) {\n  parts.push({\n    \"inline_data\": {\n      \"mime_type\": img.mimeType,\n      \"data\": img.data\n    }\n  });\n}\n\n// 4. Créer le corps de la requête pour l'IA 2\njson.geminiBody_IA2 = {\n  \"contents\": [\n    {\n      \"parts\": parts\n    }\n  ],\n  \"generationConfig\": {\n    \"responseMimeType\": \"application/json\"\n  }\n};\n\n// On retourne l'item, prêt pour le prochain appel HTTP\nreturn items;"
+      },
+      "id": "226cdd81-7af8-4243-b618-23dfbe274fbc"
+    },
+    {
+      "name": "Appel IA ",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        208,
+        192
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.geminiBody_IA2 }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "a230564f-6582-43a5-bb25-fdcec83807c1"
+    },
+    {
+      "name": "Parser Réponse IA ",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        432,
+        192
+      ],
+      "parameters": {
+        "jsCode": "// On récupère la réponse de l'IA (qui est l'item entier, PAS json.data)\nconst geminiResponse = items[0].json;\n\nif (!geminiResponse || !geminiResponse.candidates) {\n    throw new Error(\"Aucune réponse 'candidates' reçue de l'IA 2.\");\n}\n\nlet classificationString;\ntry {\n    // 1. On extrait le JSON que l'IA a généré\n    // (C'est le chemin que VOUS avez identifié)\n    classificationString = geminiResponse.candidates[0].content.parts[0].text;\n    \n} catch (e) {\n    throw new Error(\"Impossible d'extraire le texte de la réponse de l'IA 2 : \" + e.message);\n}\n\n// 2. Nettoyage et parsing final (logique de votre workflow 3)\n// Pour s'assurer que c'est bien un Array [...]\nconst arrayStart = classificationString.indexOf('[');\nconst arrayEnd = classificationString.lastIndexOf(']');\nconst jsonString = classificationString.substring(arrayStart, arrayEnd + 1);\n\nlet resultArray;\ntry {\n    resultArray = JSON.parse(jsonString);\n} catch (e) {\n    throw new Error('Erreur de parsing JSON final : ' + e.message);\n}\n\n// 3. On prépare les items pour Strapi\nconst newItems = [];\nfor (const dataItem of resultArray) {\n    const contentType = dataItem.type;\n    const data = dataItem.data;\n    let endpoint = '';\n\n    // Déterminer l'endpoint Strapi et normaliser les retours à la ligne\n    switch (contentType) {\n        case 'MENU':\n            endpoint = '/api/daily-menus';\n            data.entree = data.entree ? data.entree.replace(/\\\\\\\\n/g, '\\n') : null;\n            data.plat = data.plat ? data.plat.replace(/\\\\\\\\n/g, '\\n') : null;\n            data.dessert = data.dessert ? data.dessert.replace(/\\\\\\\\n/g, '\\n') : null;\n            break;\n        case 'ANNOUNCEMENT':\n            endpoint = '/api/important-announcements';\n            break;\n        case 'EVENT':\n            endpoint = '/api/events';\n            break;\n        default:\n            continue; // Ignorer les types non reconnus\n    }\n    \n    // On crée un item pour chaque objet extrait (ex: 1 par jour de menu)\n    newItems.push({ \n        json: {\n            endpoint: endpoint,\n            strapiPayload: { \"data\": data }\n        } \n    });\n}\n\n// 4. On retourne les nouveaux items (ils ne contiennent QUE les données Strapi)\nreturn newItems;"
+      },
+      "id": "8db838c6-2b42-4a54-8609-40e031db9f58"
+    },
+    {
+      "name": "Merge4",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        656,
+        320
+      ],
+      "parameters": {},
+      "id": "f3f7598a-ad14-44f2-9d1c-fc8a5d4f8ee9"
+    },
+    {
+      "name": "Fusionner ID + Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        320
+      ],
+      "parameters": {
+        "jsCode": "console.log(\"=== REPLACE : Fusion ID + Payload ===\");\nconsole.log(\"Nombre d'items:\", items.length);\n\n// Debug : voir ce qu'on reçoit\nitems.forEach((item, index) => {\n  console.log(`Item ${index}:`, Object.keys(item.json));\n});\n\n// Identifier quel item contient quoi\nlet idData = null;\nlet payloadData = null;\n\nfor (const item of items) {\n  if (item.json.documentIdsToProcess) {\n    idData = item.json;\n    console.log(\"✅ ID trouvé:\", idData.documentIdsToProcess);\n  }\n  \n  if (item.json.strapiPayload) {\n    payloadData = item.json;\n    console.log(\"✅ Payload trouvé\");\n  }\n}\n\n// Vérifications\nif (!idData || !idData.documentIdsToProcess) {\n  throw new Error(\"❌ documentIdsToProcess manquant !\");\n}\n\nif (!payloadData || !payloadData.strapiPayload) {\n  throw new Error(\"❌ strapiPayload manquant !\");\n}\n\n// Déterminer l'endpoint (peut être dans idData ou payloadData)\nconst endpoint = idData.strapiEndpoint || payloadData.endpoint || payloadData.strapiEndpoint;\n\nif (!endpoint) {\n  throw new Error(\"❌ Endpoint Strapi manquant !\");\n}\n\nconsole.log(\"📍 Endpoint:\", endpoint);\nconsole.log(\"🆔 DocumentId:\", idData.documentIdsToProcess);\nconsole.log(\"📦 Payload:\", JSON.stringify(payloadData.strapiPayload, null, 2));\n\n// Retourner l'objet fusionné\nreturn [{\n  json: {\n    strapiEndpoint: endpoint,\n    documentIdToProcess: idData.documentIdsToProcess,\n    strapiPayload: payloadData.strapiPayload // ← Garde tout, y compris \"data\"\n  }\n}];"
+      },
+      "id": "cfd3e1dd-db36-4a9a-8704-30d206cfb928"
+    },
+    {
+      "name": "HTTP Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1104,
+        320
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://backend-historique.invalid{{ $json.strapiEndpoint }}/{{ $json.documentIdToProcess }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "strapiTokenApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.strapiPayload) }}",
+        "options": {}
+      },
+      "id": "338bee01-60c8-41ef-9098-1f04ed8adfd5"
+    },
+    {
+      "name": "Préparer le GET2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -912,
+        800
+      ],
+      "parameters": {
+        "jsCode": "// On récupère l'item ENTIER\nconst item = items[0];\nconst json = item.json;\nconst category = json.intent.category;\n\nconsole.log(\"=== ÉTAPE 13 : Préparer GET ===\");\nconsole.log(\"Catégorie:\", category);\n\nlet endpoint = '';\nlet fields = ''; // On récupère TOUT (pas de filtrage)\n\nswitch (category) {\n    case 'MENU':\n        endpoint = '/api/daily-menus';\n        // ✅ Récupérer TOUS les champs nécessaires\n        fields = '?fields[0]=id' +\n                 '&fields[1]=documentId' +\n                 '&fields[2]=date' +\n                 '&fields[3]=entree' +\n                 '&fields[4]=plat' +\n                 '&fields[5]=dessert' +\n                 '&fields[6]=createdAt' +\n                 '&fields[7]=updatedAt' +\n                 '&fields[8]=isActive';\n        break;\n        \n    case 'EVENT':\n        endpoint = '/api/events';\n        // ✅ Récupérer TOUS les champs nécessaires\n        fields = '?fields[0]=id' +\n                 '&fields[1]=documentId' +\n                 '&fields[2]=name' +\n                 '&fields[3]=date' +\n                 '&fields[4]=time' +\n                 '&fields[5]=location' +\n                 '&fields[6]=description' +\n                 '&fields[7]=isRecurring' +\n                 '&fields[8]=recurrencePattern' +\n                 '&fields[9]=recurrenceEndDate' +\n                 '&fields[10]=order' +\n                 '&fields[11]=isActive' +\n                 '&fields[12]=createdAt' +\n                 '&fields[13]=updatedAt';\n        break;\n        \n    case 'ANNOUNCEMENT':\n        endpoint = '/api/important-announcements';\n        // ✅ Récupérer TOUS les champs nécessaires\n        fields = '?fields[0]=id' +\n                 '&fields[1]=documentId' +\n                 '&fields[2]=title' +\n                 '&fields[3]=content' +\n                 '&fields[4]=icon' +\n                 '&fields[5]=priority' +\n                 '&fields[6]=order' +\n                 '&fields[7]=isActive' +\n                 '&fields[8]=displayUntil' +\n                 '&fields[9]=createdAt' +\n                 '&fields[10]=updatedAt';\n        break;\n        \n    default:\n        console.error(`❌ Catégorie non gérée pour DELETE: ${category}`);\n        return [];\n}\n\nconsole.log(\"📍 Endpoint:\", endpoint);\nconsole.log(\"🔍 Query:\", fields);\n\n// Préparer le retour\nconst oldJson = item.json;\n\nreturn [{\n    json: {\n        ...oldJson, \n        strapiEndpoint: endpoint,\n        strapiQuery: fields \n    },\n    binary: item.binary\n}];"
+      },
+      "id": "c5103496-250f-400d-b90f-7bab0d51975e"
+    },
+    {
+      "name": "GET Strapi (Trouver ID)2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -688,
+        800
+      ],
+      "parameters": {
+        "url": "=https://backend-historique.invalid{{ $json.strapiEndpoint }}{{ $json.strapiQuery }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "strapiTokenApi",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "e146e7da-77de-4110-93c0-aa7160c9ce62"
+    },
+    {
+      "name": "Merge5",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -464,
+        704
+      ],
+      "parameters": {},
+      "id": "7a1f66b7-f324-4118-b137-9bc1a1510ba8"
+    },
+    {
+      "name": "Preparer appel IA2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        704
+      ],
+      "parameters": {
+        "jsCode": "// On est après le Merge\nif (items.length < 2) {\n    throw new Error(\"Erreur de Merge: L'entrée ne contient pas les 2 items attendus.\");\n}\n\nconsole.log(\"=== ÉTAPE 15 : Préparer IA 2 (Chercheur) OU Basculer en Création ===\");\n\n// 1. Récupérer l'intention et configurer l'endpoint\nconst contextData = items[1].json;\nlet intent = contextData.intent; // Note: on utilise 'let' pour pouvoir le modifier\n\nif (!intent) {\n    throw new Error(\"ERREUR: 'intent' est manquant.\");\n}\n\nconst category = intent.category;\nlet strapiEndpoint = '';\nswitch (category) {\n    case 'MENU': strapiEndpoint = '/api/daily-menus'; break;\n    case 'EVENT': strapiEndpoint = '/api/events'; break;\n    case 'ANNOUNCEMENT': strapiEndpoint = '/api/important-announcements'; break;\n    default: strapiEndpoint = '/api/daily-menus';\n}\n\n// 2. Récupérer la liste de Strapi\nconst strapiData = items[0].json;\nlet strapiList = strapiData.data || strapiData;\n\nif (!Array.isArray(strapiList) && strapiList.data) {\n    strapiList = strapiList.data;\n}\n\n// =================================================================\n// 🚨 C'EST ICI QUE LA MAGIE OPÈRE (GESTION LISTE VIDE)\n// =================================================================\nif (!Array.isArray(strapiList) || strapiList.length === 0) {\n    console.log(\"⚠️ La liste Strapi est vide. L'item à mettre à jour n'existe pas.\");\n    console.log(\"🔄 BASCULE AUTOMATIQUE : UPDATE -> CREATE\");\n\n    // 1. On change l'opération\n    intent.operation = 'CREATE';\n\n    // 2. On renvoie tout de suite (pas besoin de chercher un ID avec l'IA)\n    return [{\n        json: {\n            ...contextData,\n            intent: intent,               // L'intent est maintenant 'CREATE'\n            strapiEndpoint: strapiEndpoint,\n            strapiListSize: 0,\n            geminiBody_IA2_Finder: null,  // ⛔️ PAS de prompt chercheur\n            shouldSearch: false,          // Flag pour ton routeur\n            shouldCreate: true            // Flag pour ton routeur\n        }\n    }];\n}\n// =================================================================\n\nconsole.log(`📋 ${strapiList.length} item(s) trouvés. On lance la recherche.`);\n\n// 3. Si on est ici, c'est qu'il y a des items. On prépare la recherche IA standard.\nconst userRequest = [];\nif (intent.search_text) userRequest.push(`Mots-clés: \"${intent.search_text}\"`);\nif (intent.search_date_start) userRequest.push(`Date début: ${intent.search_date_start}`);\nconst userRequestString = userRequest.join(', ') || 'Aucun critère';\n\nconst formattedList = strapiList.map(item => {\n    // ... (Ton code de formatage existant, inchangé) ...\n    // Pour gagner de la place ici, je garde la logique simple :\n    return { id: item.id, documentId: item.documentId, ...item };\n});\n\nconst itemListString = JSON.stringify(formattedList, null, 2);\nconst todayStr = new Date().toISOString().split('T')[0];\n\nconst system_prompt_ia2 = `Tu es un assistant de recherche.\nDATE: ${todayStr}\nREQUÊTE: ${userRequestString}\nLISTE: ${itemListString}\nTrouve les documentIds qui correspondent. Renvoie UNIQUEMENT un tableau JSON (ex: [\"id1\"]). Si vide: []`;\n\nconst geminiBody_IA2_Finder = {\n  \"contents\": [{ \"parts\": [{ \"text\": system_prompt_ia2 }] }],\n  \"generationConfig\": { \"responseMimeType\": \"application/json\", \"temperature\": 0.1 }\n};\n\nreturn [{\n    json: {\n        ...contextData,\n        intent: intent, // Reste en UPDATE\n        geminiBody_IA2_Finder: geminiBody_IA2_Finder,\n        strapiListSize: strapiList.length,\n        strapiEndpoint: strapiEndpoint,\n        shouldSearch: true,   // Flag pour dire \"continue vers l'IA\"\n        shouldCreate: false\n    }\n}];"
+      },
+      "id": "92621d30-df0b-4a92-95f8-3a93cfbae2ea"
+    },
+    {
+      "name": "Appel IA 2 (Chercheur)3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        208,
+        704
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.geminiBody_IA2_Finder }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "83970954-3180-42ad-bbfa-bd4577716f4b"
+    },
+    {
+      "name": "Extraction ID UNIQUE",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        656,
+        704
+      ],
+      "parameters": {
+        "jsCode": "console.log(\"=== PARTIAL : Extraction ID Unique ===\");\nconsole.log(\"Nombre d'items:\", items.length);\n\n// Item 0 = Réponse Gemini\nconst geminiResponse = items[0].json;\n\n// Item 1 = Contexte (intent, strapiEndpoint, etc.)\nconst contextData = items[1].json;\n\nconsole.log(\"📥 Item 0 keys:\", Object.keys(geminiResponse));\nconsole.log(\"📥 Item 1 keys:\", Object.keys(contextData));\n\n// Extraire le contenu de Gemini\nlet responseText;\n\nif (geminiResponse.candidates && geminiResponse.candidates[0]) {\n  responseText = geminiResponse.candidates[0].content.parts[0].text;\n} else if (geminiResponse.text) {\n  responseText = geminiResponse.text;\n} else if (typeof geminiResponse === 'string') {\n  responseText = geminiResponse;\n} else {\n  throw new Error(\"Format de réponse IA inattendu\");\n}\n\nconsole.log(\"📝 Réponse brute IA:\", responseText);\n\n// Nettoyer\nlet cleanedText = responseText.trim();\nif (cleanedText.startsWith('```json')) {\n  cleanedText = cleanedText.replace(/^```json\\n?/, '').replace(/\\n?```$/, '');\n} else if (cleanedText.startsWith('```')) {\n  cleanedText = cleanedText.replace(/^```\\n?/, '').replace(/\\n?```$/, '');\n}\n\n// Parser\nlet documentIds;\ntry {\n  const parsed = JSON.parse(cleanedText);\n  if (Array.isArray(parsed)) {\n    documentIds = parsed;\n  } else if (parsed.documentIds) {\n    documentIds = parsed.documentIds;\n  } else {\n    documentIds = [cleanedText];\n  }\n} catch (error) {\n  if (cleanedText.match(/^[a-z0-9]+$/)) {\n    documentIds = [cleanedText];\n  } else {\n    throw new Error(`Impossible de parser: ${cleanedText}`);\n  }\n}\n\nconst documentIdToUpdate = documentIds[0];\n\nif (!documentIdToUpdate) {\n  throw new Error(\"❌ Aucun ID trouvé\");\n}\n\nconsole.log(`✅ ID à modifier: ${documentIdToUpdate}`);\n\n// Récupérer le contexte\nconst strapiEndpoint = contextData.strapiEndpoint;\nconst intent = contextData.intent;\nconst category = contextData.category || (intent ? intent.category : null);\n\nif (!strapiEndpoint) {\n  console.error(\"❌ strapiEndpoint manquant dans contextData\");\n  console.error(\"contextData keys:\", Object.keys(contextData));\n  throw new Error(\"strapiEndpoint introuvable\");\n}\n\nconsole.log(\"✅ strapiEndpoint:\", strapiEndpoint);\nconsole.log(\"✅ category:\", category);\n\n// Retourner avec tout le contexte\nreturn [{\n  json: {\n    documentIdToUpdate: documentIdToUpdate,\n    strapiEndpoint: strapiEndpoint,\n    intent: intent,\n    category: category\n  }\n}];"
+      },
+      "id": "c87d1f48-f4b4-4af6-aebb-697cc0a6fecf"
+    },
+    {
+      "name": "Récupérer l'Objet Complet de Strapi",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        704
+      ],
+      "parameters": {
+        "url": "=https://backend-historique.invalid{{ $json.strapiEndpoint }}/{{ $json.documentIdToUpdate }}",
+        "options": {}
+      },
+      "id": "393b6695-7402-4b7d-8c59-302243e41ee3"
+    },
+    {
+      "name": "Merge6",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        448,
+        752
+      ],
+      "parameters": {},
+      "id": "59635a9a-66cf-43a2-9e24-7818a25a2a19"
+    },
+    {
+      "name": "Appel IA 2 (Chercheur)4",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1552,
+        768
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.geminiBody_IA3_Fusion }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "4ceb5e8d-0775-4c0c-a9d0-49a951c2cb85"
+    },
+    {
+      "name": "Code in JavaScript1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1776,
+        768
+      ],
+      "parameters": {
+        "jsCode": "console.log(\"=== ÉTAPE J : Parser Réponse IA 3 ===\");\n\n// Récupérer la réponse de Gemini\nconst geminiResponse = $json;\n\n// Extraire le contenu\nlet responseText;\n\nif (geminiResponse.candidates && geminiResponse.candidates[0]) {\n  responseText = geminiResponse.candidates[0].content.parts[0].text;\n} else if (geminiResponse.text) {\n  responseText = geminiResponse.text;\n} else {\n  throw new Error(\"Format de réponse IA inattendu\");\n}\n\nconsole.log(\"📝 Réponse brute IA 3:\", responseText);\n\n// Nettoyer\nlet cleanedText = responseText.trim();\nif (cleanedText.startsWith('```json')) {\n  cleanedText = cleanedText.replace(/^```json\\n?/, '').replace(/\\n?```$/, '');\n} else if (cleanedText.startsWith('```')) {\n  cleanedText = cleanedText.replace(/^```\\n?/, '').replace(/\\n?```$/, '');\n}\n\n// Parser le JSON fusionné\nlet fusedData;\ntry {\n  fusedData = JSON.parse(cleanedText);\n  console.log(\"✅ Objet fusionné parsé:\", JSON.stringify(fusedData, null, 2));\n} catch (error) {\n  console.error(\"❌ Erreur parsing JSON:\", error.message);\n  console.error(\"Contenu reçu:\", cleanedText);\n  throw new Error(`Impossible de parser la réponse IA 3: ${error.message}`);\n}\n\n// Récupérer le contexte\nconst contextData = $input.first().json;\n\nconsole.log(\"🆔 Document ID:\", contextData.documentIdToUpdate);\nconsole.log(\"📍 Endpoint:\", contextData.strapiEndpoint);\n\n// Préparer le payload Strapi\nconst strapiPayload = {\n  data: fusedData\n};\n\nconsole.log(\"📦 Payload Strapi préparé:\", JSON.stringify(strapiPayload, null, 2));\n\n// Retourner\nreturn [{\n  json: {\n    strapiEndpoint: contextData.strapiEndpoint,\n    documentIdToUpdate: contextData.documentIdToUpdate,\n    strapiPayload: strapiPayload\n  }\n}];"
+      },
+      "id": "3b45e68d-01f6-471b-98d2-e8686b3c47cf"
+    },
+    {
+      "name": "Préparer CALL IA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1328,
+        768
+      ],
+      "parameters": {
+        "jsCode": "console.log(\"=== ÉTAPE H : Préparer IA 3 (Fusion) ===\");\nconsole.log(\"Nombre d'items:\", items.length);\n\n// Item 0 = Objet Strapi\nconst strapiResponse = items[0].json;\nconst oldData = strapiResponse.data;\n\n// Item 2 = Contexte complet avec l'email original\nconst contextData = items[2].json;\n\nif (!oldData) {\n  throw new Error(\"❌ Objet Strapi manquant\");\n}\n\nconsole.log(\"📦 Ancien objet Strapi:\", JSON.stringify(oldData, null, 2));\n\n// Récupérer les métadonnées\nconst intent = contextData.intent;\nconst category = intent ? intent.category : null;\nconst strapiEndpoint = contextData.strapiEndpoint;\n\n// Récupérer le documentId depuis items[1] (réponse IA chercheur) ou depuis contextData\nlet documentIdToUpdate = null;\n\n// Essayer de l'extraire de la réponse IA\nif (items[1] && items[1].json.candidates) {\n  try {\n    const iaResponse = items[1].json.candidates[0].content.parts[0].text;\n    const parsed = JSON.parse(iaResponse);\n    documentIdToUpdate = Array.isArray(parsed) ? parsed[0] : parsed;\n  } catch (e) {\n    console.warn(\"⚠️ Impossible d'extraire documentId de l'IA, recherche ailleurs\");\n  }\n}\n\n// Si pas trouvé, chercher dans le contexte\nif (!documentIdToUpdate && contextData.documentIdToUpdate) {\n  documentIdToUpdate = contextData.documentIdToUpdate;\n}\n\n// Sinon utiliser le documentId de l'objet Strapi\nif (!documentIdToUpdate && oldData.documentId) {\n  documentIdToUpdate = oldData.documentId;\n}\n\nconsole.log(\"🆔 Document ID:\", documentIdToUpdate);\nconsole.log(\"📍 Endpoint:\", strapiEndpoint);\nconsole.log(\"📂 Catégorie:\", category);\n\n// ✅ RÉCUPÉRER LE TEXTE DE L'EMAIL\nlet emailText = contextData.text || \n                contextData.html || \n                contextData.textAsHtml ||\n                contextData.subject ||\n                \"Modification demandée par l'utilisateur\";\n\n// Si le texte est HTML, le nettoyer un peu\nif (emailText.includes('<div') || emailText.includes('<p>')) {\n  // Enlever les balises HTML basiques\n  emailText = emailText.replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' ').trim();\n}\n\nconsole.log(\"📧 Texte de l'email (extrait):\", emailText.substring(0, 200) + \"...\");\n\n// Retirer les champs système\nconst cleanOldData = { ...oldData };\ndelete cleanOldData.id;\ndelete cleanOldData.documentId;\ndelete cleanOldData.createdAt;\ndelete cleanOldData.updatedAt;\ndelete cleanOldData.publishedAt;\n\nconsole.log(\"🧹 Ancien objet nettoyé:\", JSON.stringify(cleanOldData, null, 2));\n\n// Date actuelle\nconst today = new Date().toISOString().split('T')[0];\n\n// Construire le prompt\nconst prompt = `Tu es un assistant intelligent qui fusionne des modifications dans des objets JSON.\n\n📅 DATE ACTUELLE: ${today}\n\n📂 TYPE DE CONTENU: ${category || 'MENU'}\n\n📦 OBJET ACTUEL (à modifier):\n${JSON.stringify(cleanOldData, null, 2)}\n\n📧 DEMANDE DE MODIFICATION DE L'UTILISATEUR:\n\"\"\"\n${emailText}\n\"\"\"\n\n🎯 TA MISSION:\nAnalyse la demande de l'utilisateur et applique UNIQUEMENT les modifications demandées à l'objet actuel.\n\n📐 RÈGLES:\n\n1. **Modifications partielles :**\n   - Si l'utilisateur dit \"change le dessert en Mousse au chocolat\", change SEULEMENT le champ \"dessert\"\n   - Si l'utilisateur dit \"ajoute Taboulé aux entrées\", AJOUTE au champ existant (pas de remplacement)\n   - Garde TOUS les autres champs inchangés\n\n2. **Format des champs texte (MENU) :**\n   - Si plusieurs options, sépare avec \\\\n\n   - Exemple: \"Salade verte\\\\nTaboulé\\\\nCarottes râpées\"\n\n3. **Gestion intelligente :**\n   - Si l'utilisateur dit \"remplace\", fais un remplacement complet\n   - Si l'utilisateur dit \"ajoute\", ajoute au contenu existant\n   - Si l'utilisateur dit \"enlève\", retire l'élément mentionné\n   - Si l'utilisateur dit \"change\", remplace juste ce champ\n\n4. **Dates :**\n   - Si l'utilisateur mentionne une date, utilise le format YYYY-MM-DD\n   - Si c'est relatif (\"demain\", \"la semaine prochaine\"), calcule depuis ${today}\n\n5. **Format de retour :**\n   - Retourne UNIQUEMENT l'objet JSON fusionné\n   - Inclus TOUS les champs (modifiés + inchangés)\n   - Pas de texte explicatif, juste le JSON\n\nEXEMPLE:\n\nObjet actuel:\n{\n  \"date\": \"2025-10-17\",\n  \"entree\": \"Salade César\",\n  \"plat\": \"Poulet rôti\",\n  \"dessert\": \"Tiramisu\"\n}\n\nDemande: \"Change le dessert en Mousse au chocolat\"\n\nRéponse attendue:\n{\n  \"date\": \"2025-10-17\",\n  \"entree\": \"Salade César\",\n  \"plat\": \"Poulet rôti\",\n  \"dessert\": \"Mousse au chocolat\"\n}\n\nMaintenant, applique la modification demandée et retourne l'objet fusionné:`;\n\n// Préparer le body pour Gemini\nconst geminiBody_IA3_Fusion = {\n  \"contents\": [\n    { \n      \"parts\": [ \n        { \"text\": prompt } \n      ] \n    }\n  ],\n  \"generationConfig\": { \n    \"responseMimeType\": \"application/json\",\n    \"temperature\": 0.2\n  } \n};\n\nconsole.log(\"✅ Payload IA 3 préparé\");\nconsole.log(\"📂 Catégorie utilisée:\", category);\nconsole.log(\"📧 Texte email utilisé:\", emailText.substring(0, 100) + \"...\");\n\n// Retourner\nreturn [{\n  json: {\n    geminiBody_IA3_Fusion: geminiBody_IA3_Fusion,\n    oldData: cleanOldData,\n    documentIdToUpdate: documentIdToUpdate,\n    strapiEndpoint: strapiEndpoint,\n    category: category\n  }\n}];"
+      },
+      "id": "4222e1b4-84d1-4d9d-92a1-e32c255597ea"
+    },
+    {
+      "name": "Merge7",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1104,
+        768
+      ],
+      "parameters": {},
+      "id": "f4982f09-a2c5-4a2d-9aea-464a45860892"
+    },
+    {
+      "name": "HTTP Request1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2000,
+        768
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://backend-historique.invalid{{ $('Préparer CALL IA').item.json.strapiEndpoint }}/{{ $('Préparer CALL IA').item.json.documentIdToUpdate }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "strapiTokenApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.strapiPayload }}",
+        "options": {}
+      },
+      "id": "4e471bad-89af-4fba-b931-84f8a8ddf07e"
+    },
+    {
+      "name": "Code in JavaScript",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        656,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const item = items[0];\nconst geminiResponse = item.json;\n\nif (!geminiResponse || !geminiResponse.candidates) {\n  throw new Error(\"Aucune réponse 'candidates' reçue de l'IA 2.\");\n}\n\nconst finishReason = geminiResponse.candidates[0]?.finishReason;\nif (finishReason === \"MAX_TOKENS\") {\n  throw new Error(\"Réponse Gemini tronquée (MAX_TOKENS). Augmente maxOutputTokens ou réduis thinkingBudget.\");\n}\n\nconst parts = geminiResponse.candidates[0]?.content?.parts;\nif (!parts || parts.length === 0) {\n  throw new Error(\"Aucune part dans le candidate Gemini.\");\n}\n\n// Filtrer la thoughtSignature\nconst textPart = parts.find((p) => typeof p.text === \"string\");\nif (!textPart) {\n  throw new Error(\"Aucune part avec un champ text trouvée.\");\n}\n\n// Nettoyage markdown\nlet classificationString = textPart.text.trim()\n  .replace(/^```json\\s*/i, \"\")\n  .replace(/^```\\s*/i, \"\")\n  .replace(/```\\s*$/i, \"\")\n  .trim();\n\n// Extraction du tableau JSON\nconst arrayStart = classificationString.indexOf('[');\nconst arrayEnd = classificationString.lastIndexOf(']');\n\nif (arrayStart === -1 || arrayEnd === -1) {\n  throw new Error(\"Aucun tableau JSON trouvé dans la réponse.\");\n}\n\nlet jsonString = classificationString.substring(arrayStart, arrayEnd + 1);\n\n// Nettoyage des sauts de ligne dans les strings JSON\njsonString = jsonString.replace(/\"((?:[^\"\\\\]|\\\\.)*)\"/g, (match, content) => {\n  const cleaned = content\n    .replace(/\\n/g, '\\\\n')\n    .replace(/\\r/g, '\\\\r')\n    .replace(/\\t/g, '\\\\t');\n  return '\"' + cleaned + '\"';\n});\n\n// Parse du JSON\nlet resultArray;\ntry {\n  resultArray = JSON.parse(jsonString);\n} catch (e) {\n  throw new Error(\"Impossible de parser le JSON : \" + e.message + \"\\n\\nJSON brut : \" + jsonString.substring(0, 300));\n}\n\nif (!Array.isArray(resultArray) || resultArray.length === 0) {\n  throw new Error(\"Le JSON parsé n'est pas un tableau valide ou est vide.\");\n}\n\n// Construction des items pour Strapi\nconst newItems = [];\n\nfor (const dataItem of resultArray) {\n  const contentType = dataItem.type;\n  const data = dataItem.data;\n  let endpoint = '';\n\n  switch (contentType) {\n    case 'MENU':\n      endpoint = '/api/n8n/daily-menus';\n      data.entree  = data.entree  ? data.entree.replace(/\\\\n/g, '\\n')  : null;\n      data.plat    = data.plat    ? data.plat.replace(/\\\\n/g, '\\n')    : null;\n      data.dessert = data.dessert ? data.dessert.replace(/\\\\n/g, '\\n') : null;\n      break;\n    case 'ANNOUNCEMENT':\n      endpoint = '/api/n8n/important-announcements';\n      break;\n    case 'EVENT':\n      endpoint = '/api/n8n/events';\n      break;\n    default:\n      continue;\n  }\n\n  newItems.push({\n    json: {\n      endpoint: endpoint,\n      strapiPayload: { data: data }\n    }\n  });\n}\n\nif (newItems.length === 0) {\n  throw new Error(\"Aucun item valide généré (types inconnus ou tableau vide).\");\n}\n\nreturn newItems;"
+      },
+      "id": "c9b1caa4-8a20-41f6-8ac2-9a09443d16d4"
+    },
+    {
+      "name": "Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        -16,
+        704
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.shouldCreate }}",
+                    "rightValue": "true",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    },
+                    "id": "cc3ba74f-71bf-40f0-a0d1-3d98ba398220"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "CREATE"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "92f4312d-3ffb-4660-b99f-1b6e0c7b5d40",
+                    "leftValue": "={{ $json.shouldCreate }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "false",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "CONTINUE"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a3b80bb8-15d5-4606-9d07-6e112afbc3cc"
+    },
+    {
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -2960,
+        480
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "reference-mbc-inactive",
+        "options": {}
+      },
+      "id": "113b109c-1b7c-4b9c-b0eb-e9175cb95dda"
+    }
+  ],
+  "connections": {
+    "Extraction Images & Contexte": {
+      "main": [
+        [
+          {
+            "node": "Préparer IA 1 (Routeur)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Préparer IA 1 (Routeur)": {
+      "main": [
+        [
+          {
+            "node": "Envoi vers Gemini1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Envoi vers Gemini1": {
+      "main": [
+        [
+          {
+            "node": "Parser Réponse IA 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parser Réponse IA 1": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Aiguillage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aiguillage": {
+      "main": [
+        [
+          {
+            "node": "Préparer IA 2 (Extracteur)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Type de Mise à Jour",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Préparer le GET",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Préparer IA 2 (Extracteur)": {
+      "main": [
+        [
+          {
+            "node": "Appel IA 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Appel IA 2": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET Strapi (Trouver ID)": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Envoi vers Strapi": {
+      "main": [
+        []
+      ]
+    },
+    "Préparer le GET": {
+      "main": [
+        [
+          {
+            "node": "GET Strapi (Trouver ID)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge1": {
+      "main": [
+        [
+          {
+            "node": "Preparer appel IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Appel IA 2 (Chercheur)": {
+      "main": [
+        [
+          {
+            "node": "Extraire l'ID trouvé",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraire l'ID trouvé": {
+      "main": [
+        [
+          {
+            "node": "Split Out",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparer appel IA": {
+      "main": [
+        [
+          {
+            "node": "Appel IA 2 (Chercheur)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PUT (Désactiver l'item)": {
+      "main": [
+        []
+      ]
+    },
+    "Type de Mise à Jour": {
+      "main": [
+        [
+          {
+            "node": "Préparer le GET1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Préparer IA 2 (Extracteur)1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Préparer le GET2",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge5",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Split Out": {
+      "main": [
+        [
+          {
+            "node": "PUT (Désactiver l'item)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET Strapi (Trouver ID)1": {
+      "main": [
+        [
+          {
+            "node": "Merge3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Préparer le GET1": {
+      "main": [
+        [
+          {
+            "node": "GET Strapi (Trouver ID)1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge3",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge3": {
+      "main": [
+        [
+          {
+            "node": "Preparer appel IA1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Appel IA 2 (Chercheur)2": {
+      "main": [
+        [
+          {
+            "node": "Extraire l'ID trouvé1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraire l'ID trouvé1": {
+      "main": [
+        [
+          {
+            "node": "Split Out1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparer appel IA1": {
+      "main": [
+        [
+          {
+            "node": "Appel IA 2 (Chercheur)2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Préparer IA 2 (Extracteur)1": {
+      "main": [
+        [
+          {
+            "node": "Appel IA ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Appel IA ": {
+      "main": [
+        [
+          {
+            "node": "Parser Réponse IA ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parser Réponse IA ": {
+      "main": [
+        [
+          {
+            "node": "Merge4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Out1": {
+      "main": [
+        [
+          {
+            "node": "Merge4",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge4": {
+      "main": [
+        [
+          {
+            "node": "Fusionner ID + Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fusionner ID + Payload": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        []
+      ]
+    },
+    "Préparer le GET2": {
+      "main": [
+        [
+          {
+            "node": "GET Strapi (Trouver ID)2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET Strapi (Trouver ID)2": {
+      "main": [
+        [
+          {
+            "node": "Merge5",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge5": {
+      "main": [
+        [
+          {
+            "node": "Preparer appel IA2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparer appel IA2": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Appel IA 2 (Chercheur)3": {
+      "main": [
+        [
+          {
+            "node": "Merge6",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraction ID UNIQUE": {
+      "main": [
+        [
+          {
+            "node": "Récupérer l'Objet Complet de Strapi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge6": {
+      "main": [
+        [
+          {
+            "node": "Extraction ID UNIQUE",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge7",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Récupérer l'Objet Complet de Strapi": {
+      "main": [
+        [
+          {
+            "node": "Merge7",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Appel IA 2 (Chercheur)4": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Préparer CALL IA": {
+      "main": [
+        [
+          {
+            "node": "Appel IA 2 (Chercheur)4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge7": {
+      "main": [
+        [
+          {
+            "node": "Préparer CALL IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript1": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request1": {
+      "main": [
+        []
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Envoi vers Strapi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "Préparer IA 2 (Extracteur)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Appel IA 2 (Chercheur)3",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge6",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Extraction Images & Contexte",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

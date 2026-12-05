@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "scripts": {
+    "test": "node --test *.test.cjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.3.16",
+    "jsdom": "26.1.0",
+    "jose": "6.1.0"
+  }
+}

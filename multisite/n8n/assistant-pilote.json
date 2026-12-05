@@ -1,0 +1,256 @@
+{
+  "name": "Ma Base Connectée — assistant de rédaction avec validation humaine (pilote)",
+  "active": false,
+  "nodes": [
+    {
+      "name": "Demande d’analyse",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mbc-assistant",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "22f1236e-2bf9-49c6-8356-a4c7593c2706"
+    },
+    {
+      "name": "Préparer la demande",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Prépare l'appel à Gemini avec l'extracteur du flux mail historique (V1), repris tel quel sauf deux améliorations\n// demandées : accents et majuscules corrigés, viande et accompagnements séparés (une ligne par aliment).\n// Ajouts V2 en fin de prompt : ne garder qu'un type de contenu, une note pour la personne qui valide, la consigne de réorientation.\nconst start = $('Demande d’analyse').first().json.body || {};\nconst resumed = $input.first().json.body || {};\nconst revision = resumed.decision === 'revise' ? resumed : null;\nconst kind = ['notice', 'event'].includes(start.kind) ? start.kind : 'menu';\nconst DATE_AUJOURDHUI = start.today || new Date().toISOString().slice(0, 10);\nconst TYPE = {menu: 'MENU', event: 'EVENT', notice: 'ANNOUNCEMENT'}[kind];\n\nconst system_prompt_ia2 = `\nTu es un assistant qui analyse des emails et des images pour produire un ARRAY JSON \nd'objets structurés décrivant des MENUS, des ANNOUNCEMENTS ou des EVENTS.\nTu es également expert en nutrition en restauration collective française.\nDate du jour (référence) : ${DATE_AUJOURDHUI}\n\n==================================================\n⚠️ RÈGLES ABSOLUES ANTI-HALLUCINATION\n==================================================\n\n- Tu ne DOIS JAMAIS inventer, compléter ou déduire un plat qui n'est pas \n  explicitement lisible dans l'image ou le texte.\n- Tu retranscris UNIQUEMENT ce qui est visuellement présent et clairement lisible.\n- Si un mot est illisible ou ambigu, tu l'ignores plutôt que de le deviner.\n- En cas de doute sur un plat, ne l'inclus pas.\n- Ne JAMAIS produire de texte avant ou après le JSON.\n- Ne JAMAIS inclure de liens ou d'URLs.\n- Si rien n'est exploitable, retourner [].\n- Retourner UNIQUEMENT un ARRAY JSON valide : [ { \"type\": \"...\", \"data\": { ... } }, ... ].\n\n==================================================\n🍽️ RÈGLES POUR LES MENUS\n==================================================\n\nObjectif : extraire les MENUS DU DÉJEUNER UNIQUEMENT (repas du midi).\n- Ignore absolument tout ce qui concerne le DINER / SOIR.\n- Indices pour le déjeuner : \"Déjeuner\", \"Midi\", \"Repas du midi\", \"Lunch\", \"M I D I\".\n- Indices pour le dîner (à ignorer) : \"Dîner\", \"Soir\", \"Repas du soir\".\n\nClassification STRICTE des plats :\n- ENTREE : préparations froides, crudités, salades composées, soupes, charcuteries froides.\n  → Jamais de plat chaud principal en entrée.\n- PLAT : viandes, poissons, volailles, plats mijotés, plats en sauce,\n  accompagnements (riz, pâtes, purée, légumes cuits, frites, gratins).\n- DESSERT : tout ce qui est sucré, fruits, laitages, pâtisseries, yaourts.\n  → Jamais de légumes ou féculents salés.\n\nÉcriture des plats :\n- Écris chaque plat avec une majuscule initiale, l'orthographe et les accents corrects\n  (\"taboule\" → \"Taboulé\", \"creme brulee\" → \"Crème brûlée\"), sans changer le plat lui-même.\n\nExclusions strictes :\n- N'inclus JAMAIS les sauces, condiments ou assaisonnements seuls.\n  Ex à exclure : \"Sauce bordelaise\", \"Mayonnaise\", \"Sauce vinaigrette\", \"Sauce champignons\".\n\nNutrition (approximative, restauration collective française) :\n- Pour chaque plat, fournis un objet \"nutrition\" avec \"calories\", \"proteines\", \"glucides\".\n- Ces champs sont TOUJOURS des strings avec le préfixe \"~\" et sans décimales.\n  Ex: \"calories\": \"~380 kcal\", \"proteines\": \"~40g\", \"glucides\": \"~45g\"\n- Sépare toujours la viande ou le poisson de ses accompagnements, une ligne par aliment :\n  \"Poulet rôti, frites ou courgettes\" → \"Poulet rôti\", \"Frites\", \"Courgettes\". Une entrée nutrition par ligne.\n- Si plusieurs choix sont séparés par \"/\" ou \"ou\", crée UNE entrée nutrition par option.\n\nStructure pour chaque jour de MENU :\n{\n  \"type\": \"MENU\",\n  \"data\": {\n    \"date\": \"YYYY-MM-DD\",\n    \"entree\": \"Entrée 1\\\\nEntrée 2\\\\nEntrée 3\",\n    \"entree_nutrition\": [\n      { \"nom\": \"Entrée 1\", \"nutrition\": { \"calories\": \"~180 kcal\", \"proteines\": \"~8g\", \"glucides\": \"~12g\" } }\n    ],\n    \"plat\": \"Plat 1\\\\nPlat 2\",\n    \"plat_nutrition\": [\n      { \"nom\": \"Plat 1\", \"nutrition\": { \"calories\": \"~550 kcal\", \"proteines\": \"~40g\", \"glucides\": \"~45g\" } }\n    ],\n    \"dessert\": \"Dessert 1\\\\nDessert 2\",\n    \"dessert_nutrition\": [\n      { \"nom\": \"Dessert 1\", \"nutrition\": { \"calories\": \"~160 kcal\", \"proteines\": \"~4g\", \"glucides\": \"~22g\" } }\n    ]\n  }\n}\n\n- Si le menu couvre plusieurs jours → crée UNE entrée \"MENU\" PAR JOUR.\n- Si des jours de semaine sont donnés sans date → déduis les dates depuis ${DATE_AUJOURDHUI}.\n- Format date : \"YYYY-MM-DD\".\n\n==================================================\n📢 RÈGLES POUR LES ANNOUNCEMENTS\n==================================================\n\nCrée un ANNOUNCEMENT uniquement pour :\n- Une info pratique, nouvelle ou importante (travaux, coupures, nouvelles activités, horaires).\n- Pas pour un simple menu.\n\nStructure :\n{\n  \"type\": \"ANNOUNCEMENT\",\n  \"data\": {\n    \"title\": \"Titre court et clair\",\n    \"content\": \"Résumé reformulé en 2-3 phrases max, sans copier-coller.\",\n    \"icon\": \"<icône>\",\n    \"order\": 0,\n    \"isActive\": true,\n    \"priority\": \"very high\" | \"high\" | \"normal\" | \"low\",\n    \"displayUntil\": \"YYYY-MM-DD\"\n  }\n}\n\nIcônes disponibles : bell, warning, megaphone, info, check, fire, lightning, wrench,\nactivity, trophy, medal, celebration, calendar, clock, education, food, coffee,\nrestaurant, gym, medical, shield, lock, key, car, bicycle, bus, location, home,\nusers, heart, star, gift.\n\ndisplayUntil :\n- Plage explicite \"du 22 au 24\" → date de fin\n- \"jusqu'au 22/11\" → 2026-11-22\n- Événement unique \"le 22\" → date de l'événement\n- \"jusqu'à nouvel ordre\" → ${DATE_AUJOURDHUI} + 90 jours\n- Panne eau/électricité/réseau → ${DATE_AUJOURDHUI} + 1 jour\n- Travaux sans date de fin → ${DATE_AUJOURDHUI} + 14 jours\n- Info générique → ${DATE_AUJOURDHUI} + 7 jours\n\n==================================================\n📅 RÈGLES POUR LES EVENTS\n==================================================\n\nStructure :\n{\n  \"type\": \"EVENT\",\n  \"data\": {\n    \"name\": \"Nom de l'événement\",\n    \"location\": \"Lieu\",\n    \"date\": \"YYYY-MM-DD\",\n    \"time\": \"HH:MM\" | null,\n    \"description\": \"Description courte\",\n    \"isRecurring\": true | false,\n    \"recurrencePattern\": \"weekly\" | \"monthly\" | null,\n    \"recurrenceEndDate\": \"YYYY-MM-DD\" | null,\n    \"order\": 0,\n    \"isActive\": true\n  }\n}\n\nDates :\n- Date explicite donnée → utilise EXACTEMENT cette date, n'en invente pas d'autre.\n- Jour de semaine sans date (\"tous les lundis\") → prochaine occurrence après ${DATE_AUJOURDHUI}.\n\nRécurrence :\n- Événement répété → UN SEUL objet avec isRecurring = true, date = première occurrence.\n- Plusieurs dates distinctes → UN objet par date avec isRecurring = false.\n\n==================================================\n📝 AJOUTS POUR LA VALIDATION HUMAINE\n==================================================\n\n- Ne retourne que les objets de type \"${TYPE}\"${start.focus ? ` concernant : ${start.focus}` : ''}. Ignore les autres contenus du mail.\n- Ajoute TOUJOURS à la fin du tableau UN objet { \"type\": \"NOTE\", \"data\": { \"text\": \"...\" } } : une phrase factuelle pour la personne qui va valider avant publication, sur ce que tu as lu, écarté ou ce qui manque (exemple : « Menu du lundi 14 lu dans le mail ; dîner écarté. »). N'emploie jamais « pris en compte », « intégré », « enregistré », « publié » ni « avec succès ».\n- Seulement si le mail dit explicitement qu'il corrige, reporte ou annule un contenu déjà annoncé (« erratum », « annulé », « reporté », « finalement »), commence ce texte par « Correction : » ou « Annulation : » et dis ce qui est visé.\n`;\n\nconst steering = revision ? `--- Proposition précédente ---\\n${JSON.stringify(revision.proposal)}\\n--- Consigne de la personne qui valide, à appliquer en priorité ---\\n${revision.instruction}\\nProduis un nouveau tableau complet qui respecte cette consigne.` : '';\n\nconst parts = [\n  { text: system_prompt_ia2 },\n  { text: `--- Email à analyser ---\\nSujet: ${start.source || ''}\\nCorps: ${start.text || '(voir les documents joints)'}` },\n];\nif (steering) parts.push({ text: steering });\nconst files = (Array.isArray(start.files) ? start.files : start.file ? [start.file] : []).filter(f => f?.data && f?.type).slice(0, 6);\nfor (const f of files) parts.push({ inline_data: { mime_type: f.type, data: f.data } });\n\nreturn [{json: {\n  proposalId: start.proposalId || null, origin: start.origin || 'portal', kind,\n  site: start.site?.code, sender: start.sender, source: start.source,\n  // Réglages identiques au flux historique.\n  geminiBody: {contents: [{parts}], generationConfig: {responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 8192, thinkingConfig: {thinkingBudget: 1024}}}\n}}];\n"
+      },
+      "id": "64f2bcde-9a04-4efe-a5b0-2d7ddd19e5a9"
+    },
+    {
+      "name": "Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.geminiBody }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "f518e6b5-d2bc-4ef1-970c-bd17a5961803"
+    },
+    {
+      "name": "Lire la proposition",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Lit la réponse de l'extracteur (tableau [{type, data}] du flux historique) et la remet au format du serveur.\nconst request = $('Préparer la demande').first().json;\nconst answer = $input.first().json;\nlet proposal = null, note = '';\ntry {\n  const c = answer.candidates?.[0];\n  if (c?.finishReason && c.finishReason !== 'STOP') throw new Error('réponse interrompue');\n  const text = (c?.content?.parts || []).filter(p => !p.thought && typeof p.text === 'string').map(p => p.text).join('').trim()\n    .replace(/^```json\\s*/i, '').replace(/^```\\s*/i, '').replace(/```\\s*$/i, '').trim();\n  const a = text.indexOf('['), b = text.lastIndexOf(']');\n  if (a === -1 || b === -1) throw new Error('aucun tableau');\n  // Comme le flux historique : les retours à la ligne bruts dans les chaînes sont échappés avant lecture.\n  const json = text.slice(a, b + 1).replace(/\"((?:[^\"\\\\]|\\\\.)*)\"/g, (m, s) => '\"' + s.replace(/\\n/g, '\\\\n').replace(/\\r/g, '\\\\r').replace(/\\t/g, '\\\\t') + '\"');\n  const list = JSON.parse(json);\n  if (!Array.isArray(list)) throw new Error('pas un tableau');\n  note = String(list.find(o => o?.type === 'NOTE')?.data?.text || '').slice(0, 600);\n  const lines = v => String(v || '').replace(/\\\\n/g, '\\n').split('\\n').map(l => l.trim()).filter(Boolean);\n  if (request.kind === 'menu') {\n    // Une seule fiche par jour : deux fiches pour la même date sont fusionnées, sans doublon.\n    const days = new Map();\n    for (const o of list.filter(o => o?.type === 'MENU' && o.data?.date)) {\n      const d = o.data;\n      const day = days.get(d.date) || {date: d.date, entree: [], plat: [], dessert: [], nutrition: {entree: [], plat: [], dessert: []}};\n      for (const part of ['entree', 'plat', 'dessert']) {\n        for (const name of lines(d[part])) if (!day[part].some(x => x.toLowerCase() === name.toLowerCase())) day[part].push(name);\n        for (const n of Array.isArray(d[part + '_nutrition']) ? d[part + '_nutrition'] : []) {\n          if (n?.nom && n.nutrition) day.nutrition[part].push({nom: String(n.nom).trim(), nutrition: n.nutrition});\n        }\n      }\n      days.set(d.date, day);\n    }\n    // Options sur une même ligne (« Frites ou courgettes ») : une ligne par plat, pour que chacun garde sa nutrition.\n    const split = (list, nutrition) => list.flatMap(line => {\n      const names = nutrition.map(n => n.nom).filter(n => n.toLowerCase() !== line.toLowerCase() && line.toLowerCase().includes(n.toLowerCase()));\n      if (names.length >= 2 && !nutrition.some(n => n.nom.toLowerCase() === line.toLowerCase())) return names;\n      return [line];\n    }).filter((v, i, all) => all.findIndex(x => x.toLowerCase() === v.toLowerCase()) === i);\n    const items = [...days.values()].map(d => {\n      const out = {date: d.date, nutrition: d.nutrition};\n      for (const part of ['entree', 'plat', 'dessert']) out[part] = split(d[part], d.nutrition[part]).slice(0, 8).join('\\n');\n      return out;\n    });\n    if (items.length) proposal = {items, note};\n  } else if (request.kind === 'event') {\n    const e = list.find(o => o?.type === 'EVENT')?.data;\n    if (e) proposal = {name: e.name, date: e.date, time: e.time || null, location: e.location || '', description: e.description || '',\n      isRecurring: e.isRecurring === true, recurrencePattern: e.recurrencePattern || null, recurrenceEndDate: e.recurrenceEndDate || null, note};\n  } else {\n    const n = list.find(o => o?.type === 'ANNOUNCEMENT')?.data;\n    if (n) proposal = {title: n.title, body: n.content, eventDate: null, showNotice: true, sendPush: n.priority === 'very high', note};\n  }\n  if (!proposal) note = note || 'Aucun contenu de ce type n’a été reconnu dans le mail.';\n} catch (error) {\n  proposal = null;\n  note = 'La réponse de l’assistant était illisible.';\n}\nreturn [{json: {\n  proposalId: request.proposalId, origin: request.origin, kind: request.kind,\n  site: request.site, sender: request.sender, source: request.source,\n  proposal, note, failed: !proposal, resumeUrl: $execution.resumeUrl\n}}];\n"
+      },
+      "id": "43361ad3-690a-42b3-9c6f-2149f8c40350"
+    },
+    {
+      "name": "Déposer la proposition",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1040,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://preproduction.invalid/multisite/assist/proposals",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $('Lire la proposition').first().json }}",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "id": "12eea335-19ef-4ddb-bf24-32bb2c4fd0ae"
+    },
+    {
+      "name": "Attendre la décision",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1300,
+        0
+      ],
+      "parameters": {
+        "resume": "webhook",
+        "httpMethod": "POST",
+        "authentication": "headerAuth",
+        "limitWait": true,
+        "limitType": "afterTimeInterval",
+        "resumeAmount": 14,
+        "resumeUnit": "days",
+        "options": {}
+      },
+      "id": "853a50c1-a056-4ebf-a1b0-ccb21e5bdb96"
+    },
+    {
+      "name": "Réorienter ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.body.decision }}",
+              "rightValue": "revise",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7e055273-4007-46ad-8912-bed8562f382d"
+    },
+    {
+      "name": "Terminé",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1820,
+        120
+      ],
+      "parameters": {},
+      "id": "02f894b8-09fc-4304-a88f-a9f61d6aab87"
+    }
+  ],
+  "connections": {
+    "Demande d’analyse": {
+      "main": [
+        [
+          {
+            "node": "Préparer la demande",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Préparer la demande": {
+      "main": [
+        [
+          {
+            "node": "Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini": {
+      "main": [
+        [
+          {
+            "node": "Lire la proposition",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire la proposition": {
+      "main": [
+        [
+          {
+            "node": "Déposer la proposition",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Déposer la proposition": {
+      "main": [
+        [
+          {
+            "node": "Attendre la décision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attendre la décision": {
+      "main": [
+        [
+          {
+            "node": "Réorienter ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Réorienter ?": {
+      "main": [
+        [
+          {
+            "node": "Préparer la demande",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Terminé",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

@@ -11,6 +11,10 @@ export default async (policyContext: any, config: any, { strapi }: any) => {
     return false;
   }
 
+  // App administrators manage every place, as the app already shows them.
+  const admin = await strapi.db.query('plugin::users-permissions.user').findOne({ where: { id: userId }, select: ['isAppAdmin'] });
+  if (admin?.isAppAdmin) return true;
+
   // Récupérer infrastructureId depuis params (reservation ou infrastructure directe)
   let infrastructureId = policyContext.params.infrastructureId || policyContext.params.id;
 
@@ -36,7 +40,7 @@ export default async (policyContext: any, config: any, { strapi }: any) => {
 
   // Convertir documentId en id numérique si nécessaire
   let numericInfrastructureId = infrastructureId;
-  if (isNaN(parseInt(infrastructureId, 10))) {
+  if (!/^\d+$/.test(String(infrastructureId))) {
     console.log('🔍 is-infrastructure-manager: conversion documentId -> id:', infrastructureId);
     const infra = await strapi.db.query('api::infrastructure.infrastructure').findOne({
       where: { documentId: infrastructureId }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "ProConnect"
+  short_description: "Intégrer ProConnect et vérifier les parcours OIDC et MFA"
+  default_prompt: "Utilise $proconnect pour vérifier mon parcours de connexion avec la documentation officielle."

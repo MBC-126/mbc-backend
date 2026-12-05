@@ -3,12 +3,12 @@ export default ({ env }) => ({
   'users-permissions': {
     config: {
       jwt: {
-        expiresIn: '30d', // Les tokens expirent après 30 jours (mode "always logged on")
+        expiresIn: env.bool('MBC_PREPROD', false) ? '8h' : '30d',
       },
     },
   },
 
-  upload: {
+  upload: env.bool('MBC_PREPROD', false) ? { config: { provider: 'local' } } : {
     config: {
       provider: 'aws-s3',
       providerOptions: {

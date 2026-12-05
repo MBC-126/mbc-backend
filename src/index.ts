@@ -30,7 +30,12 @@ export default {
     });
 
     // Démarrer les crons personnalisés (notifications planifiées, nettoyages, etc.)
-    startAllCronJobs(strapi);
+    if (process.env.MBC_PREPROD === 'true') {
+      if (process.env.MBC_PREPROD_ACCOUNTS) {
+        const file = require('node:path').join(process.cwd(), 'multisite/preprod/accounts.cjs');
+        await require(file).provisionAccounts(strapi, process.env);
+      }
+    } else startAllCronJobs(strapi);
 
     console.log('✅ [STRAPI] Bootstrap terminé');
   },

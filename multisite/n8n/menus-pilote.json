@@ -1,0 +1,287 @@
+{
+  "name": "MBC pilote · mail vers brouillons du mess",
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false
+  },
+  "nodes": [
+    {
+      "name": "Réception pilote",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mbc-pilote-menus",
+        "options": {},
+        "authentication": "headerAuth",
+        "responseMode": "lastNode"
+      },
+      "id": "d2ab6281-1272-4bfa-a5f6-cd5237c8b10d"
+    },
+    {
+      "name": "Vérifier les champs du Worker",
+      "id": "d28d9e9f-34f1-4cbf-b653-a0c08d8a3538",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body;\nif (typeof body?.from !== 'string' || !/^[a-z0-9._+-]+@intradef\\.gouv\\.fr$/i.test(body.from) ||\n    typeof body.messageId !== 'string' || !body.messageId.trim() || body.messageId.length > 320 ||\n    !Number.isSafeInteger(body.receipt?.timestamp) ||\n    !/^[A-Za-z0-9_-]{86}$/.test(body.receipt?.signature) ||\n    Math.abs(Date.now() / 1000 - body.receipt.timestamp) > 900) {\n  throw new Error('Enveloppe pilote absente, invalide ou expirée.');\n}\nreturn [{json:{body}}];"
+      }
+    },
+    {
+      "name": "Extraction Images & Contexte",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const item = items[i];\n  const json = item.json ?? {};\n  const body = json.body || {};\n\n  json.originalEmail = {\n    subject: body.subject || \"\",\n    from: body.from || \"\",\n    to: body.to || \"\",\n  };\n\n  json.subject = body.subject || \"\";\n  json.textPlain = body.textPlain || \"\";\n  json.textHtml = body.textHtml || \"\";\n\n  // Images\n  json.imageData = [];\n  for (const img of (body.images || [])) {\n    if (!img?.mimeType || !img?.data) continue;\n    json.imageData.push({ mimeType: img.mimeType, data: img.data });\n  }\n\n  // PDFs → ajoutés comme images (Gemini accepte les PDFs en inline_data)\n  for (const pdf of (body.pdfs || [])) {\n    if (!pdf?.data) continue;\n    json.imageData.push({ mimeType: \"application/pdf\", data: pdf.data });\n  }\n\n  item.json = json;\n}\n\nreturn items;"
+      },
+      "id": "5e618cb5-a61e-422a-bae9-f8ab814441fd"
+    },
+    {
+      "name": "Préparer IA 1 (Routeur)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\n// On récupère l'item et les données\nconst json = items[0].json;\nconst images = json.imageData || []; \nconst emailSubject = json.subject || \"\"; \nconst emailText = json.textPlain || json.text || \"\"; \n\n// --- DATE ACTUELLE DYNAMIQUE ---\nconst today = new Date();\nconst yyyy = today.getFullYear();\nconst mm = String(today.getMonth() + 1).padStart(2, '0');\nconst dd = String(today.getDate()).padStart(2, '0');\nconst DATE_AUJOURDHUI = `${yyyy}-${mm}-${dd}`;\n\nif (images.length === 0) {\n    console.log(\"Aucune image trouvée. Continuation avec le texte seul.\");\n}\n\n// --- PROMPT IA 1 (ROBUSTE v4 - AVEC RECHERCHE COMPOSÉE) ---\nconst system_prompt_ia1 = `\nTu es un assistant de routage expert, méticuleux et strict.\nLa date d'aujourd'hui est le ${DATE_AUJOURDHUI}.\nTon unique objectif est de classifier l'intention.\nNe réponds RIEN d'autre que l'objet JSON suivant.\n\nFormat de réponse obligatoire :\n{\n  \"operation\": \"CREATE\" | \"UPDATE\" | \"DELETE\",\n  \"category\": \"MENU\" | \"EVENT\" | \"ANNOUNCEMENT\",\n  \"search_date_start\": \"YYYY-MM-DD\" | null,\n  \"search_date_end\": \"YYYY-MM-DD\" | null,\n  \"search_text\": \"texte de recherche\" | null,\n  \"update_type\": \"REPLACE\" | \"PARTIAL\" | null\n}\n\n--- RÈGLES DE CLASSIFICATION STRICTES ---\n\n1.  **CATEGORY:** Identifie d'ABORD la catégorie (MENU, EVENT, ANNOUNCEMENT).\n\n2.  **SEARCH_CRITERIA (Date ET Texte):**\n    * Tu dois extraire les DEUX si possible.\n    * **search_text:** Extrait le sujet textuel clé (\"coupure electrique\", \"séance de sport\", \"menu\").\n    * **search_date_start / search_date_end:**\n        * Si l'email mentionne une plage (ex: \"semaine 42 (du 13 au 19/10/2025)\"), tu DOIS retourner:\n          \"search_date_start\": \"2025-10-13\"\n          \"search_date_end\": \"2025-10-19\"\n        * Si l'email mentionne une date unique (ex: \"le menu du 8/8/2025\"), tu DOIS retourner:\n          \"search_date_start\": \"2025-08-08\"\n          \"search_date_end\": \"2025-08-08\"\n        * Si aucune date n'est claire, retourne null pour les deux.\n\n3.  **UPDATE_TYPE:** (null, REPLACE, PARTIAL)\n\n--- EXEMPLES ---\n1.  Sujet: \"Supprime les menus de la semaine 42 (du 13 au 19/10/2025)\"\n    { \"operation\": \"DELETE\", \"category\": \"MENU\", \"search_date_start\": \"2025-10-13\", \"search_date_end\": \"2025-10-19\", \"search_text\": \"menus\", \"update_type\": null }\n\n2.  Sujet: \"Supprimer\" Corps: \"Merci d'annuler l'annonce sur les nouvelles règles.\"\n    { \"operation\": \"DELETE\", \"category\": \"ANNOUNCEMENT\", \"search_date_start\": null, \"search_date_end\": null, \"search_text\": \"nouvelles règles\", \"update_type\": null }\n`;\n\n// ... (le reste du code est inchangé) ...\nconst parts = [\n  { \"text\": system_prompt_ia1 },\n  { \"text\": `--- Email à analyser --- \\nSujet: ${emailSubject}\\nCorps: ${emailText}` }\n];\n\nfor (const img of images) {\n  parts.push({\n    \"inline_data\": {\n      \"mime_type\": img.mimeType,\n      \"data\": img.data\n    }\n  });\n}\n\njson.geminiBody_IA1 = {\n  \"contents\": [ { \"parts\": parts } ],\n  \"generationConfig\": { \"responseMimeType\": \"application/json\" }\n};\n\nreturn items;"
+      },
+      "id": "f7b01027-e6cb-4952-b6e9-b039c391549a"
+    },
+    {
+      "name": "Envoi vers Gemini1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.geminiBody_IA1 }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "de501f1c-b346-460a-8f46-745e7afef037"
+    },
+    {
+      "name": "Limiter aux créations de menus",
+      "id": "fe709d6b-b547-422d-81b3-6097916ffab9",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst result = typeof response.data === 'string' ? JSON.parse(response.data) : response;\nconst candidate = result.candidates?.[0];\nif (candidate?.finishReason !== 'STOP') throw new Error('Classification incomplète.');\nconst text = candidate.content?.parts?.filter(part => !part.thought && typeof part.text === 'string').map(part => part.text).join('');\nconst intent = JSON.parse(text);\nif (intent.operation !== 'CREATE' || intent.category !== 'MENU') throw new Error('Demande hors périmètre du pilote mess.');\nconst context = $('Extraction Images & Contexte').first().json;\nreturn [{json:{subject:context.subject, textPlain:context.textPlain, imageData:context.imageData}}];"
+      }
+    },
+    {
+      "name": "Préparer IA 2 (Extracteur)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\n// Préparer IA 2 (Extracteur) — version optimisée\n\nconst item = items[0] || { json: {} };\nconst json = item.json || {};\n\nconst images = Array.isArray(json.imageData) ? json.imageData : [];\nconst emailSubject = json.subject || \"\";\nconst emailText = json.textPlain || json.text || \"\";\n\nconst today = new Date();\nconst DATE_AUJOURDHUI = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, \"0\")}-${String(today.getDate()).padStart(2, \"0\")}`;\n\nconst system_prompt_ia2 = `\nTu es un assistant qui analyse des emails et des images pour produire un ARRAY JSON \nd'objets structurés décrivant des MENUS, des ANNOUNCEMENTS ou des EVENTS.\nTu es également expert en nutrition en restauration collective française.\nDate du jour (référence) : ${DATE_AUJOURDHUI}\n\n==================================================\n⚠️ RÈGLES ABSOLUES ANTI-HALLUCINATION\n==================================================\n\n- Tu ne DOIS JAMAIS inventer, compléter ou déduire un plat qui n'est pas \n  explicitement lisible dans l'image ou le texte.\n- Tu retranscris UNIQUEMENT ce qui est visuellement présent et clairement lisible.\n- Si un mot est illisible ou ambigu, tu l'ignores plutôt que de le deviner.\n- En cas de doute sur un plat, ne l'inclus pas.\n- Ne JAMAIS produire de texte avant ou après le JSON.\n- Ne JAMAIS inclure de liens ou d'URLs.\n- Si rien n'est exploitable, retourner [].\n- Retourner UNIQUEMENT un ARRAY JSON valide : [ { \"type\": \"...\", \"data\": { ... } }, ... ].\n\n==================================================\n🍽️ RÈGLES POUR LES MENUS\n==================================================\n\nObjectif : extraire les MENUS DU DÉJEUNER UNIQUEMENT (repas du midi).\n- Ignore absolument tout ce qui concerne le DINER / SOIR.\n- Indices pour le déjeuner : \"Déjeuner\", \"Midi\", \"Repas du midi\", \"Lunch\", \"M I D I\".\n- Indices pour le dîner (à ignorer) : \"Dîner\", \"Soir\", \"Repas du soir\".\n\nClassification STRICTE des plats :\n- ENTREE : préparations froides, crudités, salades composées, soupes, charcuteries froides.\n  → Jamais de plat chaud principal en entrée.\n- PLAT : viandes, poissons, volailles, plats mijotés, plats en sauce,\n  accompagnements (riz, pâtes, purée, légumes cuits, frites, gratins).\n- DESSERT : tout ce qui est sucré, fruits, laitages, pâtisseries, yaourts.\n  → Jamais de légumes ou féculents salés.\n\nExclusions strictes :\n- N'inclus JAMAIS les sauces, condiments ou assaisonnements seuls.\n  Ex à exclure : \"Sauce bordelaise\", \"Mayonnaise\", \"Sauce vinaigrette\", \"Sauce champignons\".\n\nNutrition (approximative, restauration collective française) :\n- Pour chaque plat, fournis un objet \"nutrition\" avec \"calories\", \"proteines\", \"glucides\".\n- Ces champs sont TOUJOURS des strings avec le préfixe \"~\" et sans décimales.\n  Ex: \"calories\": \"~380 kcal\", \"proteines\": \"~40g\", \"glucides\": \"~45g\"\n- Si un plat contient un accompagnement (\"Poulet rôti, frites\"), estime l'ensemble.\n- Si plusieurs choix sont séparés par \"/\" ou \"ou\", crée UNE entrée nutrition par option.\n\nStructure pour chaque jour de MENU :\n{\n  \"type\": \"MENU\",\n  \"data\": {\n    \"date\": \"YYYY-MM-DD\",\n    \"entree\": \"Entrée 1\\\\nEntrée 2\\\\nEntrée 3\",\n    \"entree_nutrition\": [\n      { \"nom\": \"Entrée 1\", \"nutrition\": { \"calories\": \"~180 kcal\", \"proteines\": \"~8g\", \"glucides\": \"~12g\" } }\n    ],\n    \"plat\": \"Plat 1\\\\nPlat 2\",\n    \"plat_nutrition\": [\n      { \"nom\": \"Plat 1\", \"nutrition\": { \"calories\": \"~550 kcal\", \"proteines\": \"~40g\", \"glucides\": \"~45g\" } }\n    ],\n    \"dessert\": \"Dessert 1\\\\nDessert 2\",\n    \"dessert_nutrition\": [\n      { \"nom\": \"Dessert 1\", \"nutrition\": { \"calories\": \"~160 kcal\", \"proteines\": \"~4g\", \"glucides\": \"~22g\" } }\n    ]\n  }\n}\n\n- Si le menu couvre plusieurs jours → crée UNE entrée \"MENU\" PAR JOUR.\n- Si des jours de semaine sont donnés sans date → déduis les dates depuis ${DATE_AUJOURDHUI}.\n- Format date : \"YYYY-MM-DD\".\n\n==================================================\n📢 RÈGLES POUR LES ANNOUNCEMENTS\n==================================================\n\nCrée un ANNOUNCEMENT uniquement pour :\n- Une info pratique, nouvelle ou importante (travaux, coupures, nouvelles activités, horaires).\n- Pas pour un simple menu.\n\nStructure :\n{\n  \"type\": \"ANNOUNCEMENT\",\n  \"data\": {\n    \"title\": \"Titre court et clair\",\n    \"content\": \"Résumé reformulé en 2-3 phrases max, sans copier-coller.\",\n    \"icon\": \"<icône>\",\n    \"order\": 0,\n    \"isActive\": true,\n    \"priority\": \"very high\" | \"high\" | \"normal\" | \"low\",\n    \"displayUntil\": \"YYYY-MM-DD\"\n  }\n}\n\nIcônes disponibles : bell, warning, megaphone, info, check, fire, lightning, wrench,\nactivity, trophy, medal, celebration, calendar, clock, education, food, coffee,\nrestaurant, gym, medical, shield, lock, key, car, bicycle, bus, location, home,\nusers, heart, star, gift.\n\ndisplayUntil :\n- Plage explicite \"du 22 au 24\" → date de fin\n- \"jusqu'au 22/11\" → 2026-11-22\n- Événement unique \"le 22\" → date de l'événement\n- \"jusqu'à nouvel ordre\" → ${DATE_AUJOURDHUI} + 90 jours\n- Panne eau/électricité/réseau → ${DATE_AUJOURDHUI} + 1 jour\n- Travaux sans date de fin → ${DATE_AUJOURDHUI} + 14 jours\n- Info générique → ${DATE_AUJOURDHUI} + 7 jours\n\n==================================================\n📅 RÈGLES POUR LES EVENTS\n==================================================\n\nStructure :\n{\n  \"type\": \"EVENT\",\n  \"data\": {\n    \"name\": \"Nom de l'événement\",\n    \"location\": \"Lieu\",\n    \"date\": \"YYYY-MM-DD\",\n    \"time\": \"HH:MM\" | null,\n    \"description\": \"Description courte\",\n    \"isRecurring\": true | false,\n    \"recurrencePattern\": \"weekly\" | \"monthly\" | null,\n    \"recurrenceEndDate\": \"YYYY-MM-DD\" | null,\n    \"order\": 0,\n    \"isActive\": true\n  }\n}\n\nDates :\n- Date explicite donnée → utilise EXACTEMENT cette date, n'en invente pas d'autre.\n- Jour de semaine sans date (\"tous les lundis\") → prochaine occurrence après ${DATE_AUJOURDHUI}.\n\nRécurrence :\n- Événement répété → UN SEUL objet avec isRecurring = true, date = première occurrence.\n- Plusieurs dates distinctes → UN objet par date avec isRecurring = false.\n`;\n\nconst parts = [\n  { text: system_prompt_ia2 },\n  { text: `--- Email à analyser ---\\nSujet: ${emailSubject}\\nCorps: ${emailText}` },\n];\n\nfor (const img of images) {\n  if (!img?.data || !img?.mimeType) continue;\n  parts.push({\n    inline_data: {\n      mime_type: img.mimeType,\n      data: img.data,\n    },\n  });\n}\n\njson.geminiBody_IA2 = {\n  contents: [{ parts }],\n  generationConfig: {\n    responseMimeType: \"application/json\",\n    temperature: 0,\n    maxOutputTokens: 8192,\n    thinkingConfig: {\n      thinkingBudget: 1024,\n    },\n  },\n};\n\nreturn items;"
+      },
+      "id": "be2eafca-67e8-4a61-8177-281ba1ab6d05"
+    },
+    {
+      "name": "Appel IA 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.geminiBody_IA2 }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "8e510105-d676-4027-b528-ead89c2a0f9b"
+    },
+    {
+      "name": "Préparer les brouillons du mess",
+      "id": "af442cb6-cf36-4f8d-b384-4069a502ca03",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const candidate = $input.first().json.candidates?.[0];\nif (candidate?.finishReason !== 'STOP') throw new Error('Extraction incomplète.');\nconst text = candidate.content?.parts?.filter(part => !part.thought && typeof part.text === 'string').map(part => part.text).join('');\nconst rows = JSON.parse(text);\nif (!Array.isArray(rows) || !rows.length || rows.length > 31) throw new Error('Lot de menus invalide.');\nconst mail = $('Vérifier les champs du Worker').first().json.body;\nconst dates = new Set();\nreturn rows.map(row => {\n  const data = row?.data;\n  if (row?.type !== 'MENU' || !data || typeof data.plat !== 'string' || !data.plat.trim()) throw new Error('Menu incomplet ou contenu hors périmètre.');\n  const date = data.date;\n  if (typeof date !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||\n      new Date(date).toISOString().slice(0,10) !== date || dates.has(date)) throw new Error('Date invalide ou répétée.');\n  dates.add(date);\n  const courses = [data.entree, data.plat, data.dessert].filter(value => value != null && value !== '');\n  if (courses.some(value => typeof value !== 'string')) throw new Error('Description de plat invalide.');\n  const meal = courses.map(value => value.trim().replace(/\\\\n/g,'\\n')).filter(Boolean).join('\\n');\n  if (meal.length > 4000) throw new Error('Menu trop long.');\n  // The structure (starter, main course, dessert and nutrition per dish) goes with the text, so the app shows it as before.\n  const clean = value => typeof value === 'string' ? value.trim().replace(/\\\\n/g,'\\n') : '';\n  const structure = {entree: clean(data.entree), plat: clean(data.plat), dessert: clean(data.dessert),\n    nutrition: {entree: data.entree_nutrition || [], plat: data.plat_nutrition || [], dessert: data.dessert_nutrition || []}};\n  return {json:{sender:mail.from.toLowerCase(),messageId:mail.messageId,receipt:mail.receipt,date,meal,courses:structure}};\n});"
+      }
+    },
+    {
+      "name": "Déposer en préproduction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://preproduction.invalid/multisite/mail/menus",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "id": "b5b944b5-10fd-4435-a28e-b327a8499948"
+    }
+  ],
+  "connections": {
+    "Réception pilote": {
+      "main": [
+        [
+          {
+            "node": "Vérifier les champs du Worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vérifier les champs du Worker": {
+      "main": [
+        [
+          {
+            "node": "Extraction Images & Contexte",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraction Images & Contexte": {
+      "main": [
+        [
+          {
+            "node": "Préparer IA 1 (Routeur)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Préparer IA 1 (Routeur)": {
+      "main": [
+        [
+          {
+            "node": "Envoi vers Gemini1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Envoi vers Gemini1": {
+      "main": [
+        [
+          {
+            "node": "Limiter aux créations de menus",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Limiter aux créations de menus": {
+      "main": [
+        [
+          {
+            "node": "Préparer IA 2 (Extracteur)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Préparer IA 2 (Extracteur)": {
+      "main": [
+        [
+          {
+            "node": "Appel IA 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Appel IA 2": {
+      "main": [
+        [
+          {
+            "node": "Préparer les brouillons du mess",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Préparer les brouillons du mess": {
+      "main": [
+        [
+          {
+            "node": "Déposer en préproduction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

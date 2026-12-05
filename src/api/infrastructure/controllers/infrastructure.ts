@@ -1,6 +1,30 @@
 import { factories } from '@strapi/strapi';
 
+// Managers of each place, as bare ids. Strapi strips a populated user relation when the role may not list users,
+// and opening the user listing to every member would expose the whole directory: the app only needs the ids.
+async function withManagerIds(strapi: any, body: any) {
+  const rows = Array.isArray(body?.data) ? body.data : body?.data ? [body.data] : [];
+  const ids = rows.map((row: any) => Number(row?.id)).filter(Number.isInteger);
+  if (!ids.length) return body;
+  const links = await strapi.db.connection('infrastructures_managers_lnk').select('infrastructure_id', 'user_id').whereIn('infrastructure_id', ids);
+  for (const row of rows) {
+    const mine = links.filter((l: any) => Number(l.infrastructure_id) === Number(row.id)).map((l: any) => ({ id: Number(l.user_id) }));
+    if (!Array.isArray(row.managers) || !row.managers.length) row.managers = mine;
+  }
+  return body;
+}
+
 export default factories.createCoreController('api::infrastructure.infrastructure' as any, ({ strapi }: any) => ({
+
+  async find(ctx: any) {
+    // @ts-ignore super is the core controller
+    return withManagerIds(strapi, await super.find(ctx));
+  },
+
+  async findOne(ctx: any) {
+    // @ts-ignore super is the core controller
+    return withManagerIds(strapi, await super.findOne(ctx));
+  },
 
   /**
    * Ajouter une période d'indisponibilité (blackout)
@@ -73,7 +97,7 @@ export default factories.createCoreController('api::infrastructure.infrastructur
       // Déterminer si c'est un documentId (string long) ou un id (numérique)
       let infrastructureId: number;
       
-      if (isNaN(parseInt(id, 10)) || id.length > 10) {
+      if (!/^\d+$/.test(String(id))) {
         // C'est un documentId, on doit récupérer l'id numérique
         console.log(`🔍 Recherche par documentId: ${id}`);
         const infrastructure = await strapi.db.query('api::infrastructure.infrastructure').findOne({
@@ -175,7 +199,7 @@ export default factories.createCoreController('api::infrastructure.infrastructur
     try {
       // Convertir documentId en id numérique si nécessaire
       let infrastructureId = id;
-      if (isNaN(parseInt(id, 10))) {
+      if (!/^\d+$/.test(String(id))) {
         console.log('🔍 Recherche par documentId:', id);
         const infra = await strapi.db.query('api::infrastructure.infrastructure').findOne({
           where: { documentId: id }

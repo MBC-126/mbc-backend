@@ -80,3 +80,11 @@ mbc-fire-firebase-adminsdk-fbsvc-5be4eabccd.json
 *.sh
 check-env.js
 *.dump
+
+# Versioned SQL and operating notes for the isolated pilot
+!multisite/schema.sql
+!multisite/import-menus.sql
+!multisite/README.md
+!multisite/preprod/start.sh
+!/.agents/skills/proconnect/SKILL.md
+!/.agents/skills/proconnect/references/*.md

@@ -19,11 +19,13 @@ export default {
       method: 'PUT',
       path: '/infrastructures/:id',
       handler: 'infrastructure.update',
+      config: { policies: ['global::is-infrastructure-manager'] }
     },
     {
       method: 'DELETE',
       path: '/infrastructures/:id',
       handler: 'infrastructure.delete',
+      config: { policies: ['global::is-infrastructure-manager'] }
     },
     // Routes avancées
     {

@@ -54,6 +54,7 @@ export default {
             relatedItemType: 'reservation',
             data: {
               reservationId: result.id,
+              infrastructureId: reservation.infrastructure.id,
               infrastructureName: infraName,
               userName: userName,
               startTime: reservation.startTime
@@ -76,6 +77,19 @@ export default {
    */
   async afterUpdate(event: any) {
     const { result, params } = event;
+
+    // Multi-base pilot: agents signed in through it read their answers in its inbox.
+    if (process.env.MBC_SITES_ENABLED === 'true') {
+      const pool = strapi.db.connection.client;
+      const db = await pool.acquireConnection();
+      try {
+        await require(require('path').join(process.cwd(), 'multisite/bookings.cjs')).informOwners(db, result.id);
+      } catch (error) {
+        strapi.log.error('Multi-sites : réponse de réservation non transmise.');
+      } finally {
+        await pool.releaseConnection(db);
+      }
+    }
 
     try {
       // Récupérer la réservation complète avec ses relations
