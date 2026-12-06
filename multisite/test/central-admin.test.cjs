@@ -127,3 +127,30 @@ test('Une personne nommée ou retirée est prévenue dans l’app et par mail, a
   assert.deepEqual(rows.map(r => [r.subject, r.source]), [['strapi:chef', 'manager-appointed'], ['strapi:agent', 'editor-named'],
     ['strapi:agent', 'editor-removed'], ['strapi:chef', 'manager-removed']]);
 });
+
+test('Le parcours d’accueil : compte migré reconnu, grade et unité enregistrés, accueil fait une fois', async t => {
+  const pg = new PGlite();
+  t.after(() => pg.close());
+  await pg.exec(readFileSync(join(__dirname, '../schema.sql'), 'utf8'));
+  await pg.exec(`INSERT INTO mbc_sites.site(code,name,active) VALUES ('ba126','Base aérienne 126',true);
+    CREATE TABLE public.up_users(id serial PRIMARY KEY, document_id text, email text, first_name text, last_name text, rank text, unit text,
+      is_app_admin bool, confirmed bool DEFAULT true, blocked bool DEFAULT false, updated_at timestamptz);
+    INSERT INTO public.up_users(document_id,email,first_name,last_name) VALUES ('ancien','a@intradef.gouv.fr','Camille','Durand'),('nouveau','n@intradef.gouv.fr','Léo','Martin');
+    INSERT INTO mbc_sites.membership(site,subject,role,joined_at) VALUES ('ba126','strapi:ancien','member',NULL);`);
+  const tokens = {};
+  for (const who of ['ancien', 'nouveau']) {
+    tokens[who] = randomBytes(32).toString('base64url');
+    await pg.query(`INSERT INTO mbc_sites.session(token_hash,subject,email,kind,expires) VALUES ($1,$2,'x@intradef.gouv.fr','mobile',now()+interval '1 hour')`, [hash(tokens[who]), 'strapi:' + who]);
+  }
+  const cfg = {origin: 'https://api.example.invalid', centralSubjects: []};
+  const call = (who, path, body) => pg.transaction(tx => dispatch({method: body ? 'POST' : 'GET', path: '/multisite' + path, query: {}, request: {body},
+    cookies: {get: () => undefined}, get: k => k === 'authorization' ? 'Bearer ' + tokens[who] : ''}, {query: async (q, a) => { const r = await tx.query(q, a); return {...r, rowCount: r.affectedRows}; }}, cfg));
+  assert.deepEqual((await call('ancien', '/me')).onboarding, {done: false, migrated: {code: 'ba126', name: 'Base aérienne 126'}});
+  assert.deepEqual((await call('nouveau', '/me')).onboarding, {done: false, migrated: null});
+  await call('nouveau', '/profile', {grade: ' Sergent-chef ', unit: 'EC 2/5'});
+  const me = await call('nouveau', '/me');
+  assert.deepEqual([me.account.firstName, me.account.grade, me.account.unit], ['Léo', 'Sergent-chef', 'EC 2/5']);
+  await assert.rejects(call('nouveau', '/profile', {grade: 'x'.repeat(81), unit: ''}), {status: 400});
+  await call('nouveau', '/onboarding', {});
+  assert.equal((await call('nouveau', '/me')).onboarding.done, true);
+});

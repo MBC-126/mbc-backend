@@ -155,6 +155,22 @@ async function dispatch(ctx, db, cfg) {
     await db.query('DELETE FROM mbc_sites.device WHERE token=$1 AND session_hash=$2',[field(body.token,4096),user.token_hash]);
     return {ok:true};
   }
+  // Grade and unit are free text, kept in the app account; first and last names come from ProConnect.
+  if (post && route === '/profile' && user.kind === 'mobile') {
+    if (!user.subject.startsWith('strapi:')) fail(403, 'Compte indisponible.');
+    const text = (value, label) => {
+      if (typeof value !== 'string' || value.trim().length > 80) fail(400, label + ' invalide (80 caractères au plus).');
+      return value.trim();
+    };
+    const grade = text(body.grade, 'Grade'), unit = text(body.unit, 'Unité');
+    const {rowCount} = await db.query('UPDATE public.up_users SET rank=$1,unit=$2,updated_at=now() WHERE document_id=$3', [grade, unit, user.subject.slice(7)]);
+    if (!rowCount) fail(404, 'Compte introuvable.');
+    return {ok: true};
+  }
+  if (post && route === '/onboarding' && user.kind === 'mobile') {
+    await db.query('INSERT INTO mbc_sites.onboarding(subject) VALUES ($1) ON CONFLICT (subject) DO UPDATE SET done_at=now()', [user.subject]);
+    return {ok: true};
+  }
   if (post && route === '/device') {
     if (user.kind !== 'mobile' || !cfg.pushEnabled) fail(403, 'Notifications indisponibles.');
     const token = field(body.token, 4096);
@@ -189,6 +205,12 @@ async function dispatch(ctx, db, cfg) {
         account: user.subject.startsWith('strapi:') ? (await db.query(`SELECT id::text AS id,first_name AS "firstName",last_name AS "lastName",rank AS grade,unit,
           coalesce(is_app_admin,false) AS "isAppAdmin"
           FROM public.up_users WHERE document_id=$1`,[user.subject.slice(7)])).rows[0] ?? null : null,
+        // The welcome tour is shown once per account. An account moved from version 1.4 keeps its base with no join date.
+        onboarding: {
+          done: (await db.query('SELECT 1 FROM mbc_sites.onboarding WHERE subject=$1', [user.subject])).rows.length > 0,
+          migrated: (await db.query(`SELECT s.code,s.name FROM mbc_sites.membership m JOIN mbc_sites.site s ON s.code=m.site
+            WHERE m.subject=$1 AND m.joined_at IS NULL AND s.active ORDER BY s.name LIMIT 1`, [user.subject])).rows[0] ?? null
+        },
         capabilities: ['bookings','equipmentRequests','moderation','catalogSearch','communityPosts','inbox','referentDirectory','referentMessages',...(!cfg.oidcDisabled && (isCentral(cfg,user) || sites.some(site => site.role !== 'member')) ? ['managementPortal'] : [])]
       } : {}),
       requests,
