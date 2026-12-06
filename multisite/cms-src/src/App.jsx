@@ -162,6 +162,8 @@ export default function App() {
   const [recap, setRecap] = useState(false);
   const [toasts, setToasts] = useState([]);
   const [error, setError] = useState('');
+  // An expired or missing session always leads to the sign-in screen, even if another request fails afterwards.
+  const fail = useCallback(e => setError(previous => previous === 'login' || e.status === 401 ? 'login' : e.message), []);
   const toastId = useRef(0);
   const stageRef = useRef(null);
   const [fit, setFit] = useState(1);
@@ -193,7 +195,7 @@ export default function App() {
       setMe(data);
       const managed = data.sites.filter(s => s.role !== 'member');
       if (!managed.some(s => s.code === site)) setSite(managed[0]?.code || '');
-    }).catch(e => setError(e.status === 401 ? 'login' : e.message));
+    }).catch(fail);
   }, []);
 
   const refresh = useCallback(async () => {
@@ -210,7 +212,7 @@ export default function App() {
     setProposals(p.items);
     setModeration(m);
   }, [site]);
-  useEffect(() => { if (site) { localStorage.setItem('mbc-cms-site', site); setDrafts(emptyDrafts); setPanel(null); refresh().catch(e => setError(e.message)); } }, [site, refresh]);
+  useEffect(() => { if (site) { localStorage.setItem('mbc-cms-site', site); setDrafts(emptyDrafts); setPanel(null); refresh().catch(fail); } }, [site, refresh, fail]);
   // Proposals stay current without reloading: checked every 15 s while the page is shown, and as soon as it is shown again.
   // Only the proposals are read, so drafts and open forms are never disturbed.
   const known = useRef(null);
@@ -491,7 +493,7 @@ export default function App() {
   </LayoutGroup>;
 }
 
-// Sign-in screen. On the staging server only, a test- account can open the editor (ProConnect is not configured there).
+// Sign-in screen: ProConnect everywhere. On the staging server only, a test- account can also open the editor.
 function Login() {
   const [recette, setRecette] = useState(false);
   const [identifier, setIdentifier] = useState('');
@@ -509,13 +511,14 @@ function Login() {
       <img src="/multisite/cms/logo.png" alt="" className="mx-auto mb-5 h-20 w-20 rounded-[20px] shadow-lg"/>
       <h1 className="text-[28px] font-bold tracking-[-0.03em]">Éditeur visuel</h1>
       <p className="mt-2 text-[15px] text-app-text2">Modifiez l’application de votre base directement sur un téléphone, et publiez quand c’est prêt.</p>
-      {recette ? <form onSubmit={submit} className="mt-6 space-y-3 text-left">
+      <a href="/multisite/auth/start" className="mt-6 inline-flex rounded-2xl bg-app-primary px-6 py-3.5 font-semibold text-white shadow-lg">Se connecter avec ProConnect</a>
+      {recette && <form onSubmit={submit} className="mt-6 space-y-3 border-t border-black/5 pt-6 text-left">
         <p className="rounded-2xl bg-amber-50 px-4 py-3 text-[14px] text-amber-900">Serveur de recette : connectez-vous avec un compte de test.</p>
         <input className={inputClass} autoComplete="username" placeholder="Identifiant (test-…)" aria-label="Identifiant" value={identifier} onChange={e => setIdentifier(e.target.value)}/>
         <input className={inputClass} type="password" autoComplete="current-password" placeholder="Mot de passe" aria-label="Mot de passe" value={password} onChange={e => setPassword(e.target.value)}/>
         {error && <p className="text-[14px] font-semibold text-red-600">{error}</p>}
-        <button type="submit" disabled={busy || !identifier || !password} className="w-full rounded-2xl bg-app-primary px-6 py-3.5 font-semibold text-white shadow-lg disabled:opacity-50">{busy ? 'Connexion…' : 'Se connecter'}</button>
-      </form> : <a href="/multisite/auth/start" className="mt-6 inline-flex rounded-2xl bg-app-primary px-6 py-3.5 font-semibold text-white shadow-lg">Se connecter avec ProConnect</a>}
+        <button type="submit" disabled={busy || !identifier || !password} className="w-full rounded-2xl bg-app-surface2 px-6 py-3.5 font-semibold disabled:opacity-50">{busy ? 'Connexion…' : 'Se connecter avec le compte de test'}</button>
+      </form>}
     </motion.div>
   </div>;
 }
