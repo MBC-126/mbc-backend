@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = "git+ssh://git@push-n3-par-clevercloud-customers.services.clever-cloud.com/app_cab76311-7860-480f-b5dd-d825f638108a.git"
 STAGING = Path("multisite/preprod")
 STAGING_HOST = "app-cab76311-7860-480f-b5dd-d825f638108a.cleverapps.io"
-PILOT_FILES = ("api.cjs", "auth.cjs", "store.cjs", "deliver.cjs", "directory.cjs", "services.cjs", "bookings.cjs", "equipment.cjs", "moderation.cjs", "community.cjs", "messages.cjs", "records.cjs", "assistant.cjs", "content.cjs", "menus.cjs", "publications.cjs", "provision.cjs", "import-catalog.cjs",
-               "schema.sql", "import-menus.sql", "web/index.html", "web/portal.css", "web/portal.js", "web/icons.js", "web/logo.png")
+# Every server module of the pilot ships (a new .cjs file is never forgotten), plus these data and portal files.
+PILOT_FILES = ("schema.sql", "import-menus.sql", "web/index.html", "web/portal.css", "web/portal.js", "web/icons.js", "web/logo.png")
 
 
 def assemble(destination):
@@ -28,6 +28,7 @@ def assemble(destination):
         "src/middlewares/multisite-auth-log.ts", "src/middlewares/preprod-routes.ts"
     ))
     paths.update(Path("multisite") / name for name in PILOT_FILES)
+    paths.update(f.relative_to(ROOT) for f in (ROOT / "multisite").glob("*.cjs"))
     # The visual editor ships as its static build only (sources and node_modules stay out).
     paths.update(f.relative_to(ROOT) for f in (ROOT / "multisite/web/cms").rglob("*") if f.is_file())
     paths.update(STAGING / name for name in ("start.sh", "accounts.cjs", "examples.cjs"))
@@ -109,7 +110,7 @@ def check_staging():
     # HTTPSConnection sends each request to the pinned staging hostname without following redirects.
     checks = (
         ("/api/health", 200, lambda body: json.loads(body).get("status") == "healthy"),
-        ("/multisite/", 200, lambda body: b'src="/multisite/portal.js"' in body),
+        ("/multisite/cms/", 200, lambda body: b'/multisite/cms/assets/' in body),
         ("/multisite/me", 401, lambda body: isinstance(json.loads(body).get("error"), str)),
     )
     for path, expected_status, valid_body in checks:
