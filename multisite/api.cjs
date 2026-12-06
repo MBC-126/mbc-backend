@@ -260,6 +260,25 @@ async function dispatch(ctx, db, cfg) {
     return {ok:true};
   }
   if (post && action === 'access' && !id) {
+    // Joining one's home base: immediate for the trusted military addresses, a request to the manager otherwise.
+    const trusted = cfg.trustedDomains ?? String(process.env.MBC_SITES_TRUSTED_DOMAINS || 'intradef.gouv.fr').split(',').map(d => d.trim().toLowerCase()).filter(Boolean);
+    const {rows: [open]} = await db.query('SELECT code FROM mbc_sites.site WHERE code=$1 AND active FOR SHARE', [site]);
+    if (!open) fail(404, 'Code de base inconnu.');
+    if ((await db.query('SELECT 1 FROM mbc_sites.membership WHERE site=$1 AND subject=$2', [site, user.subject])).rows.length) return {ok: true, joined: true};
+    const domain = String(user.email || '').toLowerCase().split('@')[1] || '';
+    // Someone who manages or edits another base keeps that role until the central administration moves it.
+    const {rows: roles} = await db.query("SELECT 1 FROM mbc_sites.membership WHERE subject=$1 AND site<>$2 AND role<>'member'", [user.subject, site]);
+    if (trusted.includes(domain) && !roles.length) {
+      // One home base: joining a new one leaves the previous one.
+      const {rows: left} = await db.query("DELETE FROM mbc_sites.membership WHERE subject=$1 AND site<>$2 AND role='member' RETURNING site", [user.subject, site]);
+      await db.query("INSERT INTO mbc_sites.membership(site,subject,role) VALUES ($1,$2,'member')", [site, user.subject]);
+      await db.query(`INSERT INTO mbc_sites.access_request(site,subject,email,status) VALUES ($1,$2,$3,'accepted')
+        ON CONFLICT(site,subject) DO UPDATE SET status='accepted',email=excluded.email`, [site, user.subject, user.email || '']);
+      await db.query('DELETE FROM mbc_sites.visit WHERE site=$1 AND subject=$2', [site, user.subject]);
+      for (const l of left) await audit(db, l.site, user.subject, 'leave', {to: site});
+      await audit(db, site, user.subject, 'join', {});
+      return {ok: true, joined: true};
+    }
     const {
       rows
     } = await db.query(`INSERT INTO mbc_sites.access_request(site,subject,email)
@@ -269,7 +288,8 @@ async function dispatch(ctx, db, cfg) {
     if (!rows.length && !(await db.query('SELECT 1 FROM mbc_sites.access_request WHERE site=$1 AND subject=$2', [site, user.subject])).rows.length) fail(404, 'Code de base inconnu.');
     if (rows.length) await audit(db, site, user.subject, 'request-access', {});
     return {
-      ok: true
+      ok: true,
+      pending: true
     };
   }
   if (get && !id && (action === 'feed' || (action === 'visit' && user.kind === 'mobile'))) {
@@ -484,7 +504,7 @@ async function dispatch(ctx, db, cfg) {
   if (get && action === 'members' && !id) {
     const {
       rows
-    } = await db.query(`SELECT m.subject,m.role,coalesce(h.email,r.email) AS email FROM mbc_sites.membership m
+    } = await db.query(`SELECT m.subject,m.role,m.joined_at,coalesce(h.email,r.email) AS email FROM mbc_sites.membership m
       LEFT JOIN mbc_sites.access_request r ON r.site=m.site AND r.subject=m.subject
       LEFT JOIN mbc_sites.management_request h ON h.site=m.site AND h.subject=m.subject
       WHERE m.site=$1 ORDER BY email,m.subject`, [site]);

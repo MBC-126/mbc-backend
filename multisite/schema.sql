@@ -272,3 +272,6 @@ ALTER TABLE mbc_sites.menu ADD COLUMN IF NOT EXISTS courses jsonb;
 
 -- A permanent information can notify the people assigned to its base: a hidden companion notice carries the push and the bell entry.
 ALTER TABLE mbc_sites.notice ADD COLUMN IF NOT EXISTS bulletin text;
+-- When a person joined the base, for the manager's follow-up. Empty for people who joined before it was recorded.
+ALTER TABLE mbc_sites.membership ADD COLUMN IF NOT EXISTS joined_at timestamptz;
+ALTER TABLE mbc_sites.membership ALTER COLUMN joined_at SET DEFAULT now();

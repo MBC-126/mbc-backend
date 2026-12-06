@@ -204,7 +204,7 @@ function Assistant({kind, proposals, start, decide, onUse, inbox = false}) {
   </div>;
 }
 
-export function Drawer({panel, board, view, drafts, setDraft, removeDraft, setMenu, clearMenu, menuEditable, proposals, start, decide, review, onHide, onClose, toast, useNotice, teamPending = 0, openTeam}) {
+export function Drawer({panel, board, view, drafts, setDraft, removeDraft, setMenu, clearMenu, menuEditable, proposals, start, decide, review, onHide, onClose, toast, useNotice, teamPending = {joins: 0, editors: 0}, openTeam}) {
   const [busy, setBusy] = useState(false);
   if (!panel) return null;
   const notice = panel.key?.startsWith('n:') ? board.notices.find(n => 'n:' + n.id === panel.key) : null;
@@ -254,13 +254,14 @@ export function Drawer({panel, board, view, drafts, setDraft, removeDraft, setMe
     body = <>
       <Header title="Mails et propositions" subtitle="Préparées par l’assistant, à partir des mails reçus ou de vos demandes. Rien n’est publié sans vous." onClose={onClose}/>
       <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
-        {teamPending > 0 && <section className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-app-border p-4">
-          <div><div className="text-[15px] font-bold">{teamPending === 1 ? 'Une demande d’équipe' : teamPending + ' demandes d’équipe'}</div>
-            <div className="text-[14px] text-app-text2">Personnes qui demandent à rejoindre la base ou à devenir rédacteur.</div></div>
-          <Button icon="UsersThree" onClick={openTeam}>Voir les demandes</Button>
-        </section>}
+        {[['joins', 'people', 'inscription à vérifier', 'inscriptions à vérifier', 'Adresses hors intradef.gouv.fr qui demandent à s’inscrire à la base.'],
+          ['editors', 'team', 'demande de rédacteur', 'demandes de rédacteur', 'Inscrits qui demandent à modifier le contenu de la base.']].map(([key, tab, one, many, text]) => teamPending[key] > 0 &&
+          <section key={key} className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-app-border p-4">
+            <div><div className="text-[15px] font-bold">{teamPending[key]} {teamPending[key] > 1 ? many : one}</div><div className="text-[14px] text-app-text2">{text}</div></div>
+            <Button icon="UsersThree" onClick={() => openTeam(tab)}>Voir</Button>
+          </section>)}
         {['menu', 'event', 'notice'].map(kind => <Assistant key={kind} inbox kind={kind} proposals={proposals} start={start} decide={decide} onUse={useNotice}/>)}
-        {!proposals.some(p => p.status !== 'analyzing') && !teamPending && <p className="text-[15px] text-app-text2">Aucune proposition en attente.</p>}
+        {!proposals.some(p => p.status !== 'analyzing') && !teamPending.joins && !teamPending.editors && <p className="text-[15px] text-app-text2">Aucune proposition en attente.</p>}
         {board.admin && <MailSenders site={board.site.code} toast={toast}/>}
       </div>
     </>;

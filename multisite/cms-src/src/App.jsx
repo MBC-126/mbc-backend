@@ -253,7 +253,7 @@ export default function App() {
   const known = useRef(null);
   const canAdminRef = useRef(false);
   canAdminRef.current = canAdmin;
-  const [teamPending, setTeamPending] = useState(0);
+  const [teamPending, setTeamPending] = useState({joins: 0, editors: 0});
   const checkRef = useRef(null);
   useEffect(() => {
     if (!site || !meReady) return;
@@ -269,8 +269,8 @@ export default function App() {
       setProposals(items);
       if (canAdminRef.current) {
         const [joins, editors] = await Promise.all([api('/sites/' + site + '/requests').catch(() => []), api('/sites/' + site + '/editor-requests').catch(() => [])]);
-        if (!stopped) setTeamPending((Array.isArray(joins) ? joins.length : 0) + (Array.isArray(editors) ? editors.length : 0));
-      } else setTeamPending(0);
+        if (!stopped) setTeamPending({joins: Array.isArray(joins) ? joins.length : 0, editors: Array.isArray(editors) ? editors.length : 0});
+      } else setTeamPending({joins: 0, editors: 0});
     };
     checkRef.current = check;
     check();
@@ -421,7 +421,7 @@ export default function App() {
     setPanel({key});
     toast('Proposition reprise. Ajustez-la, puis publiez.');
   };
-  const waiting = proposals.filter(p => p.status !== 'analyzing').length + teamPending;
+  const waiting = proposals.filter(p => p.status !== 'analyzing').length + teamPending.joins + teamPending.editors;
   const review = async (notice, action) => {
     await api('/sites/' + site + '/notices/' + notice.id, {action, version: notice.version});
     toast(action === 'publish' ? 'Flash info publié dans l’application.' : 'Flash info refusé.');
@@ -467,7 +467,7 @@ export default function App() {
     drawer = item ? <PostDrawer kind={kindOf} item={item} moderate={() => moderate(kindOf, item)} onClose={() => setPanel(null)}/> : null;
   } else if (panel) {
     drawer = <Drawer panel={{...panel, duplicate}} board={board} view={view} drafts={drafts} setDraft={setDraft} removeDraft={removeDraft} setMenu={setMenu} clearMenu={clearMenu} menuEditable={menuEditable}
-      proposals={proposals} start={start} decide={decide} review={review} onHide={toggleHidden} onClose={() => setPanel(null)} toast={toast} useNotice={useNotice} teamPending={canAdmin ? teamPending : 0} openTeam={() => setPanel({key: 'admin', tab: 'team'})}/>;
+      proposals={proposals} start={start} decide={decide} review={review} onHide={toggleHidden} onClose={() => setPanel(null)} toast={toast} useNotice={useNotice} teamPending={canAdmin ? teamPending : {joins: 0, editors: 0}} openTeam={tab => setPanel({key: 'admin', tab})}/>;
   }
   return <LayoutGroup>
     <div className="flex h-full flex-col">

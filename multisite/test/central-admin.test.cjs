@@ -57,3 +57,36 @@ test('L’administration centrale gère toutes les bases, nomme les responsables
   await call('central', '/directory', {action: 'appoint-email', code: 'a', email: 'agent@example.invalid'});
   await assert.rejects(call('chef', '/sites/a/members', {subject: 'strapi:agent', role: 'member'}), {status: 409});
 });
+
+test('Un agent rejoint sa base d’affectation sans validation avec une adresse intradef, sinon par une demande', async t => {
+  const pg = new PGlite();
+  t.after(() => pg.close());
+  await pg.exec(readFileSync(join(__dirname, '../schema.sql'), 'utf8'));
+  await pg.exec(`INSERT INTO mbc_sites.site(code,name,active) VALUES ('a','Base A',true),('b','Base B',true),('c','Base C',false);
+    INSERT INTO mbc_sites.membership(site,subject,role) VALUES ('b','redacteur','editor');`);
+  const tokens = {};
+  const people = {mute: 'agent.mute@intradef.gouv.fr', civil: 'prestataire@example.invalid', redacteur: 'redac@intradef.gouv.fr'};
+  for (const [who, email] of Object.entries(people)) {
+    tokens[who] = randomBytes(32).toString('base64url');
+    await pg.query(`INSERT INTO mbc_sites.session(token_hash,subject,email,kind,expires) VALUES ($1,$2,$3,'mobile',now()+interval '1 hour')`, [hash(tokens[who]), who, email]);
+  }
+  const cfg = {origin: 'https://portail.invalid', centralSubjects: [], trustedDomains: ['intradef.gouv.fr']};
+  const call = (who, path, body) => pg.transaction(tx => dispatch({method: body ? 'POST' : 'GET', path: '/multisite' + path, query: {}, request: {body},
+    cookies: {get: () => undefined}, get: k => k === 'authorization' ? 'Bearer ' + tokens[who] : ''}, {query: async (q, a) => { const r = await tx.query(q, a); return {...r, rowCount: r.affectedRows}; }}, cfg));
+  const home = async who => (await call(who, '/me')).sites.map(s => s.code);
+
+  assert.deepEqual(await call('mute', '/sites/a/access', {}), {ok: true, joined: true});
+  assert.deepEqual(await home('mute'), ['a']);
+  // A transfer: joining another base leaves the previous home base.
+  assert.deepEqual(await call('mute', '/sites/b/access', {}), {ok: true, joined: true});
+  assert.deepEqual(await home('mute'), ['b']);
+  const {rows: [row]} = await pg.query("SELECT joined_at FROM mbc_sites.membership WHERE site='b' AND subject='mute'");
+  assert.ok(row.joined_at);
+  // Other addresses go through the manager.
+  assert.deepEqual(await call('civil', '/sites/a/access', {}), {ok: true, pending: true});
+  assert.deepEqual(await home('civil'), []);
+  // An editor of another base keeps that role: the move goes through a request.
+  assert.deepEqual(await call('redacteur', '/sites/a/access', {}), {ok: true, pending: true});
+  assert.deepEqual(await home('redacteur'), ['b']);
+  await assert.rejects(call('mute', '/sites/c/access', {}), {status: 404});
+});
