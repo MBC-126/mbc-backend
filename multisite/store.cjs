@@ -67,6 +67,13 @@ async function ingest(db, authorization, body) {
 }
 
 async function role(db, site, user, allowed) {
+  // The central administration manages every base, opened or in preparation, without being appointed there.
+  if (user.central) {
+    const {rows: [base]} = await db.query(`SELECT 'manager' AS role,timezone,menus_enabled,notices_enabled,booking_limit,booking_limit_managers_exempt
+      FROM mbc_sites.site WHERE code=$1 FOR SHARE`, [site]);
+    if (!base) fail(404, 'Base inconnue.');
+    return base;
+  }
   const {
     rows: [membership]
   } = await db.query(`SELECT m.role,s.timezone,s.menus_enabled,s.notices_enabled,s.booking_limit,s.booking_limit_managers_exempt FROM mbc_sites.membership m JOIN mbc_sites.site s
@@ -80,6 +87,20 @@ async function standing(db, site, subject) {
       EXISTS (SELECT 1 FROM mbc_sites.visit v JOIN mbc_sites.site s ON s.code=v.site
         WHERE v.site=$1 AND v.subject=$2 AND v.until>=(now() AT TIME ZONE s.timezone)::date) AS visitor`, [site, subject]);
   return row.member ? 'member' : row.visitor ? 'visitor' : 'none';
+}
+// A person who can be given a role: an account of the app (ProConnect) that is confirmed and not blocked.
+async function account(db, subject) {
+  if (!subject.startsWith('strapi:')) return true;
+  if (!(await db.query("SELECT to_regclass('public.up_users') IS NOT NULL AS ok")).rows[0].ok) return false;
+  const {rows: [row]} = await db.query('SELECT 1 FROM public.up_users WHERE document_id=$1 AND confirmed AND NOT coalesce(blocked,false)', [subject.slice(7)]);
+  return !!row;
+}
+// Addresses of app accounts, for lists shown to managers.
+async function emails(db, subjects) {
+  const ids = subjects.filter(s => typeof s === 'string' && s.startsWith('strapi:')).map(s => s.slice(7));
+  if (!ids.length || !(await db.query("SELECT to_regclass('public.up_users') IS NOT NULL AS ok")).rows[0].ok) return {};
+  const {rows} = await db.query('SELECT document_id,email FROM public.up_users WHERE document_id = ANY($1)', [ids]);
+  return Object.fromEntries(rows.map(r => ['strapi:' + r.document_id, r.email]));
 }
 const readers = ['member', 'editor', 'manager'];
 const editors = ['editor', 'manager'];
@@ -130,6 +151,7 @@ async function decide(db, site, user, id, body) {
   };
 }
 module.exports = {
+  account, emails,
   standing,
   hash,
   fail,

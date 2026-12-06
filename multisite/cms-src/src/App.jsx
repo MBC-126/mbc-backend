@@ -2,6 +2,7 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AnimatePresence, LayoutGroup, motion} from 'motion/react';
 import {Phone} from './Phone.jsx';
 import {Drawer, ContentDrawer, PostDrawer, BookingSettingsDrawer, expiryToDate} from './Drawer.jsx';
+import {AdminDrawer} from './Admin.jsx';
 import {Icon, Toasts, spring, softSpring, inputClass} from './ui.jsx';
 import {api, requestKey, baseIdentity, expiryLabel, longDay} from './api.js';
 import {toEditable, fromEditable, isEmpty} from './menuModel.js';
@@ -225,8 +226,12 @@ export default function App() {
     setModeration(m);
   }, [site]);
   const storageKey = draftsKey(me?.account, site);
+  const meReady = !!me;
+  // Managers of this base, and the central administration everywhere, reach the base settings behind the cog.
+  const canAdmin = me?.sites?.find(s => s.code === site)?.role === 'manager';
+  const reloadMe = useCallback(() => api('/me').then(setMe).catch(fail), [fail]);
   useEffect(() => {
-    if (!site || !me) return;
+    if (!site || !meReady) return;
     localStorage.setItem('mbc-cms-site', site);
     const restored = storageKey ? loadDrafts(storageKey) : null;
     setDrafts(restored || emptyDrafts);
@@ -234,7 +239,7 @@ export default function App() {
     if (restored) toast('Vos modifications non publiées ont été retrouvées.');
     setPanel(null);
     refresh().catch(fail);
-  }, [site, me, storageKey, refresh, fail, toast]);
+  }, [site, meReady, storageKey, refresh, fail, toast]);
   // Saved only once the drafts shown belong to this person and this base.
   useEffect(() => {
     if (!storageKey || draftsOwner !== storageKey) return;
@@ -246,8 +251,12 @@ export default function App() {
   // Proposals stay current without reloading: checked every 15 s while the page is shown, and as soon as it is shown again.
   // Only the proposals are read, so drafts and open forms are never disturbed.
   const known = useRef(null);
+  const canAdminRef = useRef(false);
+  canAdminRef.current = canAdmin;
+  const [teamPending, setTeamPending] = useState(0);
+  const checkRef = useRef(null);
   useEffect(() => {
-    if (!site) return;
+    if (!site || !meReady) return;
     known.current = null;
     let stopped = false;
     const check = async () => {
@@ -258,14 +267,19 @@ export default function App() {
       if (known.current && ready.some(p => !known.current.has(p.id))) toast('Nouvelle proposition à valider.');
       known.current = new Set(ready.map(p => p.id));
       setProposals(items);
+      if (canAdminRef.current) {
+        const [joins, editors] = await Promise.all([api('/sites/' + site + '/requests').catch(() => []), api('/sites/' + site + '/editor-requests').catch(() => [])]);
+        if (!stopped) setTeamPending((Array.isArray(joins) ? joins.length : 0) + (Array.isArray(editors) ? editors.length : 0));
+      } else setTeamPending(0);
     };
+    checkRef.current = check;
     check();
     const timer = setInterval(check, 15000);
     const onShow = () => { if (!document.hidden) check(); };
     document.addEventListener('visibilitychange', onShow);
     window.addEventListener('focus', onShow);
     return () => { stopped = true; clearInterval(timer); document.removeEventListener('visibilitychange', onShow); window.removeEventListener('focus', onShow); };
-  }, [site]);
+  }, [site, meReady]);
   useEffect(() => {
     if (!proposals.some(p => p.status === 'analyzing')) return;
     const timer = setTimeout(() => refresh().catch(() => {}), 2500);
@@ -407,7 +421,7 @@ export default function App() {
     setPanel({key});
     toast('Proposition reprise. Ajustez-la, puis publiez.');
   };
-  const waiting = proposals.filter(p => p.status !== 'analyzing').length;
+  const waiting = proposals.filter(p => p.status !== 'analyzing').length + teamPending;
   const review = async (notice, action) => {
     await api('/sites/' + site + '/notices/' + notice.id, {action, version: notice.version});
     toast(action === 'publish' ? 'Flash info publié dans l’application.' : 'Flash info refusé.');
@@ -437,7 +451,10 @@ export default function App() {
   const managed = me.sites.filter(s => s.role !== 'member');
   const kindOf = panel?.key?.split(':')[0];
   let drawer = null;
-  if (panel?.key === 'booking-settings' && board.admin) {
+  if (panel?.key === 'admin' && canAdmin) {
+    drawer = <AdminDrawer key={site} site={site} siteName={board.site.name} central={!!me.central} tab={panel.tab} toast={toast} onClose={() => setPanel(null)}
+      onTeamChange={() => checkRef.current?.()} onSitesChange={reloadMe}/>;
+  } else if (panel?.key === 'booking-settings' && board.admin) {
     drawer = <BookingSettingsDrawer value={view.booking} set={patch => setDrafts(d => ({...d, booking: {...view.booking, ...patch}}))} onClose={() => setPanel(null)}/>;
   } else if (panel && contentKinds.includes(kindOf) && board.admin) {
     const key = panel.key;
@@ -450,7 +467,7 @@ export default function App() {
     drawer = item ? <PostDrawer kind={kindOf} item={item} moderate={() => moderate(kindOf, item)} onClose={() => setPanel(null)}/> : null;
   } else if (panel) {
     drawer = <Drawer panel={{...panel, duplicate}} board={board} view={view} drafts={drafts} setDraft={setDraft} removeDraft={removeDraft} setMenu={setMenu} clearMenu={clearMenu} menuEditable={menuEditable}
-      proposals={proposals} start={start} decide={decide} review={review} onHide={toggleHidden} onClose={() => setPanel(null)} toast={toast} useNotice={useNotice}/>;
+      proposals={proposals} start={start} decide={decide} review={review} onHide={toggleHidden} onClose={() => setPanel(null)} toast={toast} useNotice={useNotice} teamPending={canAdmin ? teamPending : 0} openTeam={() => setPanel({key: 'admin', tab: 'team'})}/>;
   }
   return <LayoutGroup>
     <div className="flex h-full flex-col">
@@ -459,10 +476,15 @@ export default function App() {
           <img src="/multisite/cms/logo.png" alt="" className={compact ? 'h-8 w-8 rounded-[9px]' : 'h-9 w-9 rounded-[10px]'}/>
           <div className="min-w-0">
             {managed.length > 1 ? <select value={site} onChange={e => setSite(e.target.value)} className="max-w-[260px] truncate rounded-lg bg-transparent text-[15px] font-bold outline-none">
-              {managed.map(s => <option key={s.code} value={s.code}>{baseIdentity(s).number} · {baseIdentity(s).city || s.name}</option>)}</select>
+              {managed.map(s => <option key={s.code} value={s.code}>{baseIdentity(s).number} · {baseIdentity(s).city || s.name}{s.active === false ? ' (en préparation)' : ''}</option>)}</select>
               : <span className="block truncate text-[15px] font-bold">{compact ? identity.number : identity.number + ' · ' + identity.city}</span>}
-            <div className="flex items-center gap-1.5 text-[12px] font-semibold text-emerald-600"><span className="h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,.2)]"/>En ligne</div>
+            {me.sites.find(s => s.code === site)?.active === false
+              ? <div className="flex items-center gap-1.5 text-[12px] font-semibold text-app-text3"><span className="h-2 w-2 rounded-full bg-slate-400"/>En préparation, invisible dans l’app</div>
+              : <div className="flex items-center gap-1.5 text-[12px] font-semibold text-emerald-600"><span className="h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,.2)]"/>En ligne</div>}
           </div>
+          {canAdmin && <button type="button" onClick={() => setPanel(panel?.key === 'admin' ? null : {key: 'admin', tab: 'team'})} aria-label="Réglages de la base" title="Réglages de la base"
+            className={'grid h-10 w-10 shrink-0 place-items-center rounded-xl hover:bg-slate-100 ' + (panel?.key === 'admin' ? 'bg-slate-100 text-app-text' : 'text-app-text2')}>
+            <Icon name="GearSix" size={20}/></button>}
         </div>
         <div className={'flex rounded-full bg-slate-100 p-1 ' + (compact ? 'shrink-0' : 'absolute left-1/2 -translate-x-1/2')}>
           {[['edit', 'Mode édition', 'PencilSimple'], ['preview', 'Mode aperçu', 'Eye']].map(([code, label, icon]) => <button key={code} type="button" aria-label={label} title={label} onClick={() => { setMode(code); if (code === 'preview') setPanel(null); }}

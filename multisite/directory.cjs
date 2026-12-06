@@ -1,5 +1,5 @@
 const {randomUUID} = require('node:crypto');
-const {audit, fail, field, strong} = require('./store.cjs');
+const {audit, fail, field, strong, account, emails} = require('./store.cjs');
 
 function isCentral(cfg, user) {
   return user.kind === 'portal' && cfg.centralSubjects?.includes(user.subject) === true;
@@ -14,9 +14,11 @@ async function directory(db, cfg, user, method, body) {
       LEFT JOIN mbc_sites.management_request r USING(site,subject) LEFT JOIN mbc_sites.access_request a USING(site,subject)
       WHERE m.role='manager' ORDER BY m.site,email,m.subject`);
     const {rows: candidates} = await db.query(`SELECT r.site,r.subject,r.email FROM mbc_sites.management_request r
-      WHERE r.status='pending' AND r.requested_role='manager' AND r.subject<>$1 AND r.subject NOT LIKE 'strapi:%' ORDER BY r.site,r.email`, [user.subject]);
+      WHERE r.status='pending' AND r.requested_role='manager' AND r.subject<>$1 ORDER BY r.site,r.email`, [user.subject]);
     const {rows: messageReports} = await db.query(`SELECT id,site,author_label AS author,function_label AS function,body,reason
       FROM mbc_sites.message_report WHERE central AND status='pending' ORDER BY created_at,id`);
+    const known = await emails(db, managers.map(m => m.subject));
+    for (const m of managers) m.email = known[m.subject] || m.email || null;
     return {sites, candidates, managers, messageReports, services: require('./services.cjs').serviceList};
   }
   if (method !== 'POST' || typeof body.code !== 'string' || !/^[a-z0-9-]{1,48}$/.test(body.code))
@@ -35,9 +37,23 @@ async function directory(db, cfg, user, method, body) {
     const {rowCount}=await db.query("UPDATE mbc_sites.membership SET role='member' WHERE site=$1 AND subject=$2 AND role='manager'",[site,subject]);
     if(!rowCount)fail(409,'Cette personne ne gère plus la base.');
     await db.query("UPDATE mbc_sites.management_request SET status='refused' WHERE site=$1 AND subject=$2",[site,subject]);
+  } else if (body.action === 'appoint-email') {
+    // Appoints the owner of an app account directly, without waiting for their request.
+    const email = field(body.email,254).trim().toLowerCase();
+    const {rows:[base]} = await db.query('SELECT code FROM mbc_sites.site WHERE code=$1 FOR UPDATE',[site]);
+    if (!base) fail(404,'Base inconnue.');
+    const {rows:[found]} = (await db.query("SELECT to_regclass('public.up_users') IS NOT NULL AS ok")).rows[0].ok
+      ? await db.query('SELECT document_id FROM public.up_users WHERE lower(email)=$1 AND confirmed AND NOT coalesce(blocked,false) ORDER BY id LIMIT 1',[email])
+      : {rows:[]};
+    if (!found) fail(404,'Aucun compte avec cette adresse. La personne doit d’abord se connecter une fois à l’application.');
+    const subject = 'strapi:' + found.document_id;
+    await db.query(`INSERT INTO mbc_sites.membership VALUES ($1,$2,'manager') ON CONFLICT(site,subject) DO UPDATE SET role='manager'`,[site,subject]);
+    await db.query(`UPDATE mbc_sites.management_request SET status='accepted' WHERE site=$1 AND subject=$2 AND status='pending'`,[site,subject]);
+    await audit(db,site,user.subject,'directory-appoint',{subject});
+    return {ok:true};
   } else if (body.action === 'appoint' || body.action==='decline-manager') {
     const subject = field(body.subject,1024);
-    if (subject.startsWith('strapi:')) fail(400, 'Utilisez la demande effectuée depuis la connexion forte du responsable.');
+    if (!await account(db, subject)) fail(400, 'Compte indisponible.');
     if (subject === user.subject) fail(403, 'Désignez une autre personne.');
     const {rowCount} = await db.query(`UPDATE mbc_sites.management_request SET status=$3
       WHERE site=$1 AND subject=$2 AND status='pending' AND requested_role='manager'`, [site,subject,body.action==='appoint'?'accepted':'refused']);

@@ -11,7 +11,9 @@ const {
   strong,
   decide,
   audit,
-  standing
+  standing,
+  account,
+  emails
 } = require('./store.cjs');
 const auth = require('./auth.cjs');
 const publications = require('./publications.cjs');
@@ -108,6 +110,7 @@ async function dispatch(ctx, db, cfg) {
   if (post && route === '/assist/sender') return assistant.sender(db, {assistant: 'assistant' in cfg ? cfg.assistant : assistant.config(process.env)}, ctx.get('authorization'), body);
   if (post && route === '/assist/proposals') return assistant.deposit(db, {assistant: 'assistant' in cfg ? cfg.assistant : assistant.config(process.env)}, ctx.get('authorization'), body);
   const user = await auth.current(ctx, db, cfg);
+  user.central = isCentral(cfg, user);
   if (post && route === '/logout') {
     if (user.subject.startsWith('strapi:')) {
       await db.query('UPDATE mbc_sites.session SET revoked=true WHERE token_hash=$1', [user.token_hash]);
@@ -162,9 +165,11 @@ async function dispatch(ctx, db, cfg) {
   }
   if (route === '/directory') return directory(db,cfg,user,ctx.method,body);
   if (get && route === '/me') {
+    // The central administration sees every base, in preparation too, as their manager.
     const {
       rows: sites
-    } = await db.query(`SELECT s.code,s.name,m.role FROM mbc_sites.site s JOIN mbc_sites.membership m
+    } = user.central ? await db.query(`SELECT s.code,s.name,'manager' AS role,s.active FROM mbc_sites.site s ORDER BY s.name,s.code`)
+      : await db.query(`SELECT s.code,s.name,m.role FROM mbc_sites.site s JOIN mbc_sites.membership m
       ON m.site=s.code WHERE m.subject=$1 AND s.active ORDER BY s.name`, [user.subject]);
     const {
       rows: requests
@@ -307,7 +312,7 @@ async function dispatch(ctx, db, cfg) {
     if(get && !id) return (await db.query("SELECT subject,email FROM mbc_sites.management_request WHERE site=$1 AND status='pending' AND requested_role='editor' ORDER BY email",[site])).rows;
     if(post && !id && ['accept','refuse'].includes(body.action)) {
       const subject=field(body.subject,1024);
-      if(subject===user.subject || subject.startsWith('strapi:')) fail(403,'Habilitation refusée.');
+      if(subject===user.subject || !await account(db,subject)) fail(403,'Habilitation refusée.');
       const {rowCount}=await db.query(`UPDATE mbc_sites.management_request SET status=$3
         WHERE site=$1 AND subject=$2 AND status='pending' AND requested_role='editor'`,
         [site,subject,body.action==='accept'?'accepted':'refused']);
@@ -483,11 +488,30 @@ async function dispatch(ctx, db, cfg) {
       LEFT JOIN mbc_sites.access_request r ON r.site=m.site AND r.subject=m.subject
       LEFT JOIN mbc_sites.management_request h ON h.site=m.site AND h.subject=m.subject
       WHERE m.site=$1 ORDER BY email,m.subject`, [site]);
-    return rows;
+    const known = await emails(db, rows.map(r => r.subject));
+    return rows.map(r => ({...r, email: known[r.subject] || r.email || null}))
+      .sort((a, b) => String(a.email || '~').localeCompare(String(b.email || '~'), 'fr'));
+  }
+  if (post && action === 'members' && !id && typeof body.email === 'string') {
+    // Adds a person by the address of their app account: they must have signed in once with ProConnect.
+    if (!['member', 'editor'].includes(body.role)) fail(400, 'Rôle inconnu.');
+    const email = field(body.email, 254).trim().toLowerCase();
+    const {rows: [found]} = (await db.query("SELECT to_regclass('public.up_users') IS NOT NULL AS ok")).rows[0].ok
+      ? await db.query('SELECT document_id FROM public.up_users WHERE lower(email)=$1 AND confirmed AND NOT coalesce(blocked,false) ORDER BY id LIMIT 1', [email])
+      : {rows: []};
+    if (!found) fail(404, 'Aucun compte avec cette adresse. La personne doit d’abord se connecter une fois à l’application.');
+    const subject = 'strapi:' + found.document_id;
+    if (subject === user.subject) fail(403, 'Vous ne pouvez pas changer votre propre rôle.');
+    const {rows} = await db.query(`INSERT INTO mbc_sites.membership VALUES ($1,$2,$3)
+      ON CONFLICT(site,subject) DO UPDATE SET role=excluded.role WHERE mbc_sites.membership.role<>'manager' RETURNING subject`, [site, subject, body.role]);
+    if (!rows.length) fail(409, 'Cette personne est responsable de la base.');
+    await db.query(`UPDATE mbc_sites.access_request SET status='accepted' WHERE site=$1 AND subject=$2 AND status='pending'`, [site, subject]);
+    await audit(db, site, user.subject, 'membership', {subject, role: body.role});
+    return {ok: true};
   }
   if (post && action === 'members' && !id) {
     const subject = field(body.subject, 1024);
-    if (subject === user.subject || (subject.startsWith('strapi:') && body.role === 'editor') || !['member', 'editor', 'revoke'].includes(body.role)) fail(403, 'Délégation refusée.');
+    if (subject === user.subject || (body.role === 'editor' && !await account(db, subject)) || !['member', 'editor', 'revoke'].includes(body.role)) fail(403, 'Délégation refusée.');
     // Managers are appointed centrally. A local manager can delegate editing to an existing member.
     const args = [site, subject];
     const {

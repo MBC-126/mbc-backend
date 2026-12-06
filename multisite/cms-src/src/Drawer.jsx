@@ -42,14 +42,14 @@ function MenuForm({value, onChange}) {
   </section>)}</div>;
 }
 
-function Header({title, subtitle, onClose}) {
+export function Header({title, subtitle, onClose}) {
   return <div className="flex items-start justify-between gap-4 border-b border-app-border px-6 pb-4 pt-6">
     <div><h2 className="text-[20px] font-bold tracking-[-0.02em]">{title}</h2>{subtitle && <p className="mt-0.5 text-[14px] text-app-text3">{subtitle}</p>}</div>
     <button type="button" onClick={onClose} aria-label="Fermer" className="grid h-9 w-9 place-items-center rounded-full text-app-text3 hover:bg-app-surface2"><Icon name="X" size={18}/></button>
   </div>;
 }
 
-function Button({children, onClick, tone = 'primary', icon, busy, disabled, type = 'button'}) {
+export function Button({children, onClick, tone = 'primary', icon, busy, disabled, type = 'button'}) {
   const styles = {primary: 'bg-app-primary text-white shadow-[0_4px_14px_rgba(37,99,235,.3)] hover:bg-blue-700', soft: 'bg-app-surface2 text-app-text hover:bg-slate-200',
     danger: 'bg-red-50 text-red-600 hover:bg-red-100', ghost: 'text-app-primary hover:bg-app-primary-light'};
   return <motion.button type={type} whileTap={{scale: .97}} transition={spring} onClick={onClick} disabled={busy || disabled}
@@ -59,7 +59,7 @@ function Button({children, onClick, tone = 'primary', icon, busy, disabled, type
 }
 
 // Deleting asks twice, gently: the button turns into a confirmation for a few seconds.
-function TwoStepDelete({label, confirm, onConfirm}) {
+export function TwoStepDelete({label, confirm, onConfirm}) {
   const [armed, setArmed] = useState(false);
   return <motion.button type="button" layout transition={spring} onClick={() => { if (armed) onConfirm(); else { setArmed(true); setTimeout(() => setArmed(false), 3500); } }}
     className={'inline-flex min-h-11 items-center gap-2 rounded-2xl px-4 text-[15px] font-semibold ' + (armed ? 'bg-red-600 text-white' : 'text-red-600 hover:bg-red-50')}>
@@ -118,7 +118,7 @@ function NoticeForm({draft, update, event, onDelete, assist}) {
 }
 
 // Managers choose who may send content by mail. An address belongs to one base only.
-function MailSenders({site, toast}) {
+export function MailSenders({site, toast}) {
   const [items, setItems] = useState(null);
   const [value, setValue] = useState('');
   const [error, setError] = useState('');
@@ -204,7 +204,7 @@ function Assistant({kind, proposals, start, decide, onUse, inbox = false}) {
   </div>;
 }
 
-export function Drawer({panel, board, view, drafts, setDraft, removeDraft, setMenu, clearMenu, menuEditable, proposals, start, decide, review, onHide, onClose, toast, useNotice}) {
+export function Drawer({panel, board, view, drafts, setDraft, removeDraft, setMenu, clearMenu, menuEditable, proposals, start, decide, review, onHide, onClose, toast, useNotice, teamPending = 0, openTeam}) {
   const [busy, setBusy] = useState(false);
   if (!panel) return null;
   const notice = panel.key?.startsWith('n:') ? board.notices.find(n => 'n:' + n.id === panel.key) : null;
@@ -254,8 +254,13 @@ export function Drawer({panel, board, view, drafts, setDraft, removeDraft, setMe
     body = <>
       <Header title="Mails et propositions" subtitle="Préparées par l’assistant, à partir des mails reçus ou de vos demandes. Rien n’est publié sans vous." onClose={onClose}/>
       <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+        {teamPending > 0 && <section className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-app-border p-4">
+          <div><div className="text-[15px] font-bold">{teamPending === 1 ? 'Une demande d’équipe' : teamPending + ' demandes d’équipe'}</div>
+            <div className="text-[14px] text-app-text2">Personnes qui demandent à rejoindre la base ou à devenir rédacteur.</div></div>
+          <Button icon="UsersThree" onClick={openTeam}>Voir les demandes</Button>
+        </section>}
         {['menu', 'event', 'notice'].map(kind => <Assistant key={kind} inbox kind={kind} proposals={proposals} start={start} decide={decide} onUse={useNotice}/>)}
-        {!proposals.some(p => p.status !== 'analyzing') && <p className="text-[15px] text-app-text2">Aucune proposition en attente.</p>}
+        {!proposals.some(p => p.status !== 'analyzing') && !teamPending && <p className="text-[15px] text-app-text2">Aucune proposition en attente.</p>}
         {board.admin && <MailSenders site={board.site.code} toast={toast}/>}
       </div>
     </>;
