@@ -7,6 +7,17 @@ import {api, requestKey, baseIdentity, expiryLabel, longDay} from './api.js';
 import {toEditable, fromEditable, isEmpty} from './menuModel.js';
 
 const emptyDrafts = {notices: {}, menus: {}, visibility: {}, content: {}, booking: null};
+// Unpublished changes survive a reload or an expired session, for one person on one base, for a week at most.
+const draftsTtl = 7 * 24 * 3600 * 1000;
+const draftsKey = (account, site) => account && site ? 'mbc-cms-drafts:' + account + ':' + site : null;
+function loadDrafts(key) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || 'null');
+    if (saved && Date.now() - saved.at < draftsTtl && saved.drafts) return {...emptyDrafts, ...saved.drafts};
+    localStorage.removeItem(key);
+  } catch { /* unreadable: start empty */ }
+  return null;
+}
 const contentKinds = ['infrastructures', 'contacts', 'events', 'bulletins', 'equipment'];
 const defaultRules = {openDays: [1, 2, 3, 4, 5], openHours: [{start: '08:00', end: '18:00'}], minDurationMin: 30, maxDurationMin: 120, leadTimeMin: 120, cooldownMin: 0};
 
@@ -155,6 +166,7 @@ export default function App() {
   const [proposals, setProposals] = useState([]);
   const [moderation, setModeration] = useState({trips: [], ads: [], reports: []});
   const [drafts, setDrafts] = useState(emptyDrafts);
+  const [draftsOwner, setDraftsOwner] = useState(null);
   const [mode, setMode] = useState('edit');
   const [panel, setPanel] = useState(null);
   const [tab, setTab] = useState('Accueil');
@@ -212,7 +224,25 @@ export default function App() {
     setProposals(p.items);
     setModeration(m);
   }, [site]);
-  useEffect(() => { if (site) { localStorage.setItem('mbc-cms-site', site); setDrafts(emptyDrafts); setPanel(null); refresh().catch(fail); } }, [site, refresh, fail]);
+  const storageKey = draftsKey(me?.account, site);
+  useEffect(() => {
+    if (!site || !me) return;
+    localStorage.setItem('mbc-cms-site', site);
+    const restored = storageKey ? loadDrafts(storageKey) : null;
+    setDrafts(restored || emptyDrafts);
+    setDraftsOwner(storageKey);
+    if (restored) toast('Vos modifications non publiées ont été retrouvées.');
+    setPanel(null);
+    refresh().catch(fail);
+  }, [site, me, storageKey, refresh, fail, toast]);
+  // Saved only once the drafts shown belong to this person and this base.
+  useEffect(() => {
+    if (!storageKey || draftsOwner !== storageKey) return;
+    try {
+      if (JSON.stringify(drafts) === JSON.stringify(emptyDrafts)) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, JSON.stringify({at: Date.now(), drafts}));
+    } catch { /* storage full, for example with large photos: changes stay in the page */ }
+  }, [drafts, draftsOwner, storageKey]);
   // Proposals stay current without reloading: checked every 15 s while the page is shown, and as soon as it is shown again.
   // Only the proposals are read, so drafts and open forms are never disturbed.
   const known = useRef(null);
@@ -386,6 +416,7 @@ export default function App() {
 
   async function logout() {
     if (pending > 0 && !window.confirm('Vos modifications non publiées seront perdues. Se déconnecter quand même ?')) return;
+    if (storageKey) localStorage.removeItem(storageKey);
     try { await api('/logout', {}); } catch { /* the session may already be closed */ }
     location.reload();
   }

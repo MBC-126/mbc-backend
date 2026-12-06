@@ -186,6 +186,8 @@ async function dispatch(ctx, db, cfg) {
       ...(user.kind === 'mobile' ? {visits: (await db.query(`SELECT v.site,v.until::text AS until FROM mbc_sites.visit v
         JOIN mbc_sites.site s ON s.code=v.site AND s.active WHERE v.subject=$1 AND v.until>=(now() AT TIME ZONE s.timezone)::date
         ORDER BY v.site`, [user.subject])).rows} : {}),
+      // Opaque per-person key: the editor keeps unpublished changes in the browser under it.
+      ...(user.kind==='portal' ? {account: createHash('sha256').update(cfg.origin+'|portal|'+user.subject).digest('hex').slice(0,32)} : {}),
       ...(user.kind==='portal' ? {managementRequests:(await db.query('SELECT site,status,requested_role FROM mbc_sites.management_request WHERE subject=$1 ORDER BY site',[user.subject])).rows} : {}),
       central: isCentral(cfg,user),
       pushEnabled: !!cfg.pushEnabled
