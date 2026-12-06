@@ -68,6 +68,7 @@ test('L’éditeur se connecte avec le client ProConnect de l’app, double auth
     const url = new URL(redirect);
     assert.equal(url.searchParams.get('redirect_uri'), env.PROCONNECT_REDIRECT_URI_HTTPS);
     assert.equal(url.searchParams.get('scope'), 'openid email given_name usual_name');
+    assert.equal(url.searchParams.get('max_age'), '600');
     assert.deepEqual(JSON.parse(url.searchParams.get('claims')).id_token.acr.values, ['eidas0-mfa', 'eidas1-mfa', 'eidas2', 'eidas3']);
     nonce = url.searchParams.get('nonce');
     ctx.query = {state: url.searchParams.get('state'), code: 'fixture'};

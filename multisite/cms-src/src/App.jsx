@@ -384,6 +384,12 @@ export default function App() {
     await refresh();
   };
 
+  async function logout() {
+    if (pending > 0 && !window.confirm('Vos modifications non publiées seront perdues. Se déconnecter quand même ?')) return;
+    try { await api('/logout', {}); } catch { /* the session may already be closed */ }
+    location.reload();
+  }
+
   if (error === 'login') return <Login/>;
   if (error) return <div className="grid h-full place-items-center p-6 text-[15px] font-semibold text-red-600">{error}</div>;
   if (!me || !board || !view) return <div className="workspace grid h-full place-items-center"><span className="h-6 w-6 animate-spin rounded-full border-2 border-app-primary border-r-transparent"/></div>;
@@ -441,6 +447,9 @@ export default function App() {
               {publishing === 'done' ? 'Publié' : compact ? 'Publier' : 'Publier les changements'}
             </motion.button>}
           </AnimatePresence>
+          <button type="button" onClick={logout} aria-label="Se déconnecter" title="Se déconnecter"
+            className={'flex h-11 shrink-0 items-center gap-2 rounded-2xl text-[14px] font-semibold text-app-text2 hover:bg-slate-100 hover:text-app-text ' + (compact ? 'w-11 justify-center' : 'px-3.5')}>
+            <Icon name="SignOut" size={18}/>{compact ? null : 'Se déconnecter'}</button>
         </div>
       </header>
 

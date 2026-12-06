@@ -124,6 +124,8 @@ async function start(ctx, db, cfg) {
     nonce
   };
   if (verifier) Object.assign(params, { code_challenge: challenge(verifier), code_challenge_method: 'S256' });
+  // With the app's client, an older ProConnect session asks again for both factors instead of signing in silently.
+  if (cfg.portalOnly) params.max_age = '600';
   if (!proof) Object.assign(params, {
     claims: JSON.stringify({
       id_token: {
