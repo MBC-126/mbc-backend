@@ -20,6 +20,7 @@ const cookie = {
 const browserCookie = '__Host-mbc-login';
 const sessionCookie = '__Host-mbc-portal';
 const callback = '/multisite/auth/callback';
+const appCallback = '/api/auth/proconnect/callback';
 const providers = new Map();
 
 async function provider(issuer) {
@@ -55,7 +56,20 @@ function config(env) {
   const pushEnabled = env.MBC_SITES_PUSH_ENABLED === 'true';
   if (env.MBC_SITES_STRAPI_MOBILE === 'true' &&
       !env.MBC_SITES_ISSUER && !env.MBC_SITES_CLIENT_ID && !env.MBC_SITES_CLIENT_SECRET) {
-    return {origin: origin.origin, oidcDisabled: true, centralSubjects: [], pushEnabled};
+    if (!env.PROCONNECT_DOMAIN || !env.PROCONNECT_CLIENT_ID || !env.PROCONNECT_CLIENT_SECRET)
+      return {origin: origin.origin, oidcDisabled: true, centralSubjects: [], pushEnabled};
+    // The editor signs in with the app's own ProConnect client, so a person keeps the same account everywhere.
+    // Its callback reuses the address already declared to ProConnect for the app.
+    const domain = env.PROCONNECT_DOMAIN.startsWith('http') ? env.PROCONNECT_DOMAIN : 'https://' + env.PROCONNECT_DOMAIN;
+    const issuer = new URL(domain.replace(/\/$/, '') + '/api/v2');
+    const redirect = new URL(env.PROCONNECT_REDIRECT_URI_HTTPS || origin.origin + appCallback);
+    if (issuer.protocol !== 'https:' || redirect.origin !== origin.origin || redirect.pathname !== appCallback || redirect.search)
+      throw new Error('Configuration ProConnect de l’éditeur invalide.');
+    return {
+      origin: origin.origin, pushEnabled, portalOnly: true, centralSubjects: [],
+      issuer: issuer.href, clientId: env.PROCONNECT_CLIENT_ID, clientSecret: env.PROCONNECT_CLIENT_SECRET,
+      redirect: redirect.href, scope: 'openid email given_name usual_name'
+    };
   }
   const issuer = new URL(env.MBC_SITES_ISSUER);
   if (issuer.protocol !== 'https:' || issuer.username || issuer.password || issuer.search || issuer.hash || !env.MBC_SITES_CLIENT_ID || !env.MBC_SITES_CLIENT_SECRET) throw new Error('Configuration OIDC multi-sites incomplète.');
@@ -72,16 +86,19 @@ function config(env) {
   };
 }
 
-function strongTime(claims) {
-  // ProConnect may return eidas1-mfa for an email OTP. Require an explicit key-backed method.
+function strongTime(claims, anyMethod = false) {
+  // With its own client, the portal requires an explicit key-backed method. With the app's client, any
+  // second factor accepted by ProConnect is enough (code by email or application, passkey, agency card).
   const age = Date.now() / 1000 - claims.auth_time;
-  if (!mfaLevels.includes(claims.acr) || !Array.isArray(claims.amr) || !claims.amr.some(method => ['pop', 'hwk'].includes(method)) || !Number.isSafeInteger(claims.auth_time) || age < -30 || age > 600) fail(403, 'Une authentification récente avec une clé compatible est requise.');
+  const keyed = Array.isArray(claims.amr) && claims.amr.some(method => ['pop', 'hwk'].includes(method));
+  if (!mfaLevels.includes(claims.acr) || !(anyMethod || keyed) || !Number.isSafeInteger(claims.auth_time) || age < -30 || age > 600)
+    fail(403, anyMethod ? 'La double authentification ProConnect est requise pour l’espace de gestion.' : 'Une authentification récente avec une clé compatible est requise.');
   return new Date(claims.auth_time * 1000);
 }
 
 async function start(ctx, db, cfg) {
   const proof = ctx.query.challenge;
-  if (proof !== undefined && (typeof proof !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(proof))) fail(400, 'Demande mobile invalide.');
+  if (proof !== undefined && (cfg.portalOnly || typeof proof !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(proof))) fail(400, 'Demande mobile invalide.');
   const endpoints = await provider(cfg.issuer);
   const state = secret(),
     browser = secret(),
@@ -95,9 +112,9 @@ async function start(ctx, db, cfg) {
   const url = new URL(endpoints.authorization);
   const params = {
     client_id: cfg.clientId,
-    redirect_uri: cfg.origin + callback,
+    redirect_uri: cfg.redirect || cfg.origin + callback,
     response_type: 'code',
-    scope: 'openid email',
+    scope: cfg.scope || 'openid email',
     state,
     nonce
   };
@@ -160,7 +177,7 @@ async function finish(ctx, db, cfg) {
       client_secret: cfg.clientSecret,
       code: ctx.query.code,
       grant_type: 'authorization_code',
-      redirect_uri: cfg.origin + callback,
+      redirect_uri: cfg.redirect || cfg.origin + callback,
       ...(attempt.verifier && {code_verifier: attempt.verifier})
     })
   });
@@ -169,9 +186,10 @@ async function finish(ctx, db, cfg) {
   const {jwtVerify} = require('jose');
   const keyset = endpoints.keys;
   const claims = await verifyIdentity(tokens.id_token, keyset, cfg, attempt.nonce);
-  const subject = cfg.issuer + '#' + claims.sub;
+  let subject = cfg.issuer + '#' + claims.sub;
   let email = typeof claims.email === 'string' ? claims.email : '';
-  if (!email && tokens.access_token) {
+  let names = claims;
+  if ((!email || cfg.portalOnly) && tokens.access_token) {
     const profileResponse = await fetch(endpoints.userinfo, {
       headers: {
         Authorization: 'Bearer ' + tokens.access_token
@@ -187,14 +205,20 @@ async function finish(ctx, db, cfg) {
       algorithms: ['RS256', 'ES256']
     })).payload;
     if (profile.sub !== claims.sub) fail(401, 'Profil ProConnect incohérent.');
-    email = typeof profile.email === 'string' ? profile.email : '';
+    email = typeof profile.email === 'string' ? profile.email : email;
+    names = {...claims, ...profile};
+  }
+  if (cfg.portalOnly) {
+    strongTime(claims, true);
+    if (!email) fail(401, 'Adresse électronique absente du profil ProConnect.');
+    subject = 'strapi:' + await account(db, cfg, {email, sub: claims.sub, given_name: names.given_name, usual_name: names.usual_name});
   }
   const token = secret();
   if (attempt.mobile_challenge) {
     await db.query("INSERT INTO mbc_sites.ticket VALUES ($1,$2,$3,$4,now()+interval '1 minute')", [hash(token), attempt.mobile_challenge, subject, email]);
     ctx.redirect('mabase://multisite/callback?ticket=' + token);
   } else {
-    const at = strongTime(claims);
+    const at = strongTime(claims, cfg.portalOnly);
     // One hour without activity closes the session; it never outlives the working day opened by the strong sign-in.
     await db.query("INSERT INTO mbc_sites.session VALUES ($1,$2,$3,'portal',$4,least(now()+interval '1 hour',$4::timestamptz+interval '8 hours'))", [hash(token), subject, email, at]);
     ctx.cookies.set(sessionCookie, token, {
@@ -202,8 +226,18 @@ async function finish(ctx, db, cfg) {
       sameSite: 'strict',
       maxAge: 8 * 3600000
     });
-    ctx.redirect('/multisite/');
+    ctx.redirect('/multisite/cms/');
   }
+}
+
+// The same account as in the app: found by its address, or created the way the app's sign-in creates it.
+async function account(db, cfg, profile) {
+  if (cfg.findOrCreateUser) await cfg.findOrCreateUser(profile);
+  const {rows: [user]} = await db.query(`SELECT document_id, coalesce(blocked,false) AS blocked FROM public.up_users
+    WHERE email=$1 AND confirmed ORDER BY id LIMIT 1`, [profile.email]);
+  if (!user?.document_id) fail(403, 'Aucun compte Ma Base Connectée ne correspond à cette adresse.');
+  if (user.blocked) fail(403, 'Ce compte est bloqué.');
+  return user.document_id;
 }
 
 async function exchange(db, body) {
@@ -290,7 +324,7 @@ async function recette(ctx, db, cfg, body) {
 }
 
 module.exports = {
-  strapiUser,rowId,recette,
+  strapiUser,rowId,recette,appCallback,
   config,
   start,
   finish,

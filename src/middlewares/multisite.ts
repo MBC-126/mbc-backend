@@ -10,7 +10,11 @@ export default (_config, { strapi }) => {
     cfg.verifyStrapi = token => strapi.plugin('users-permissions').service('jwt').verify(token);
     cfg.testAccounts = process.env.MBC_PREPROD === 'true';
   }
+  if (cfg.portalOnly) cfg.findOrCreateUser = profile => strapi.service('api::auth.auth').findOrCreateUser(profile);
   return async (ctx, next) => {
+    // The editor shares the app's ProConnect callback. Its random state never has the dots of the app's signed state.
+    if (cfg.portalOnly && ctx.path === '/api/auth/proconnect/callback' && typeof ctx.query.state === 'string' &&
+        /^[A-Za-z0-9_-]{43}$/.test(ctx.query.state)) ctx.path = '/multisite/auth/callback';
     if (!ctx.path.startsWith('/multisite/')) return next();
     ctx.set('Cache-Control', 'no-store');
     ctx.set('Referrer-Policy', 'no-referrer');

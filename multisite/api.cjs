@@ -83,6 +83,8 @@ async function dispatch(ctx, db, cfg) {
   const post = ctx.method === 'POST',
     get = ctx.method === 'GET';
   const body = ctx.request.body || {};
+  // The classic portal is retired: its address now opens the visual editor.
+  if (get && route === '/') { ctx.redirect('/multisite/cms/'); return; }
   if (get && Object.hasOwn(assets, route)) {
     ctx.type = path.extname(assets[route]).slice(1);
     ctx.body = portal.readFileSync(path.join(__dirname, 'web', assets[route]));
@@ -99,7 +101,7 @@ async function dispatch(ctx, db, cfg) {
   if (cfg.oidcDisabled && route.startsWith('/auth/')) fail(503, 'Connexion forte indisponible.');
   if (get && route === '/auth/start') return auth.start(ctx, db, cfg);
   if (get && route === '/auth/callback') return auth.finish(ctx, db, cfg);
-  if (post && route === '/auth/exchange') return auth.exchange(db, body);
+  if (post && route === '/auth/exchange' && !cfg.portalOnly) return auth.exchange(db, body);
   if (post && route === '/mail/menus') return ingest(db, ctx.get('authorization'), body);
   if (post && route === '/mail/publications') return publications.receive(db,ctx.get('authorization'),body);
   if (post && route === '/assist/reply') return assistant.reply(db, {assistant: 'assistant' in cfg ? cfg.assistant : assistant.config(process.env), pushEnabled: !!cfg.pushEnabled}, ctx.get('authorization'), body);
@@ -178,7 +180,7 @@ async function dispatch(ctx, db, cfg) {
         account: user.subject.startsWith('strapi:') ? (await db.query(`SELECT id::text AS id,first_name AS "firstName",last_name AS "lastName",rank AS grade,unit,
           coalesce(is_app_admin,false) AS "isAppAdmin"
           FROM public.up_users WHERE document_id=$1`,[user.subject.slice(7)])).rows[0] ?? null : null,
-        capabilities: ['bookings','equipmentRequests','moderation','catalogSearch','communityPosts','inbox','referentDirectory','referentMessages',...(!cfg.oidcDisabled ? ['managementPortal'] : [])]
+        capabilities: ['bookings','equipmentRequests','moderation','catalogSearch','communityPosts','inbox','referentDirectory','referentMessages',...(!cfg.oidcDisabled && (isCentral(cfg,user) || sites.some(site => site.role !== 'member')) ? ['managementPortal'] : [])]
       } : {}),
       requests,
       ...(user.kind === 'mobile' ? {visits: (await db.query(`SELECT v.site,v.until::text AS until FROM mbc_sites.visit v

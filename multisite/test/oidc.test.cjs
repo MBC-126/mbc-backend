@@ -62,7 +62,7 @@ test('Connexion avec découverte OIDC, session portail forte et ticket mobile', 
       assert.equal(link.protocol + '//' + link.host + link.pathname, 'mabase://multisite/callback');
       const {token} = await exchange(pg, {ticket: link.searchParams.get('ticket'), verifier});
       ctx.get = name => name === 'authorization' ? 'Bearer ' + token : '';
-    } else assert.equal(redirect, '/multisite/');
+    } else assert.equal(redirect, '/multisite/cms/');
     return current(ctx, pg, cfg);
   }
   const fresh = {acr:'eidas2',amr:['pop'],auth_time:Math.floor(Date.now()/1000)};

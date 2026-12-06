@@ -281,7 +281,7 @@ async function run(appRoot, rendererRoot, strategy) {
     await waitFor(()=>text('Menu B'),'visite sans affectation');
     await press('Mon compte');
     await press('Espace de gestion');
-    assert.equal(events.openedURL,origin+'/multisite/');
+    assert.equal(events.openedURL,origin+'/multisite/cms/');
     await press('Retour');
     await press('Référents');
     await waitFor(()=>text('Dominique Test'),'référent désigné sur la base visitée');
