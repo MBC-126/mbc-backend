@@ -19,6 +19,7 @@ test('Sans client ProConnect, l’éditeur reste fermé ; une adresse de retour 
   assert.equal(cfg.portalOnly, true);
   assert.equal(cfg.issuer, 'https://identity.example.invalid/api/v2');
   assert.equal(cfg.redirect, env.PROCONNECT_REDIRECT_URI_HTTPS);
+  assert.deepEqual(config({...env, MBC_SITES_CENTRAL_SUBJECTS: '["strapi:doc-agent"]'}).centralSubjects, ['strapi:doc-agent']);
 });
 
 test('L’éditeur se connecte avec le client ProConnect de l’app, double authentification exigée, même compte que l’app', async t => {

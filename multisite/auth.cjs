@@ -50,6 +50,13 @@ async function provider(issuer) {
   return settings;
 }
 
+function subjects(env) {
+  const list = JSON.parse(env.MBC_SITES_CENTRAL_SUBJECTS || '[]');
+  if (!Array.isArray(list) || !list.every(subject => typeof subject === 'string' && subject.length > 0))
+    throw new Error('Liste des administrateurs centraux invalide.');
+  return list;
+}
+
 function config(env) {
   const origin = new URL(env.MBC_SITES_ORIGIN);
   if (origin.protocol !== 'https:' || origin.origin !== env.MBC_SITES_ORIGIN) throw new Error('Origine multi-sites invalide.');
@@ -66,16 +73,14 @@ function config(env) {
     if (issuer.protocol !== 'https:' || redirect.origin !== origin.origin || redirect.pathname !== appCallback || redirect.search)
       throw new Error('Configuration ProConnect de l’éditeur invalide.');
     return {
-      origin: origin.origin, pushEnabled, portalOnly: true, centralSubjects: [],
+      origin: origin.origin, pushEnabled, portalOnly: true, centralSubjects: subjects(env),
       issuer: issuer.href, clientId: env.PROCONNECT_CLIENT_ID, clientSecret: env.PROCONNECT_CLIENT_SECRET,
       redirect: redirect.href, scope: 'openid email given_name usual_name'
     };
   }
   const issuer = new URL(env.MBC_SITES_ISSUER);
   if (issuer.protocol !== 'https:' || issuer.username || issuer.password || issuer.search || issuer.hash || !env.MBC_SITES_CLIENT_ID || !env.MBC_SITES_CLIENT_SECRET) throw new Error('Configuration OIDC multi-sites incomplète.');
-  const centralSubjects = JSON.parse(env.MBC_SITES_CENTRAL_SUBJECTS || '[]');
-  if (!Array.isArray(centralSubjects) || !centralSubjects.every(subject => typeof subject === 'string' && subject.length > 0))
-    throw new Error('Liste des administrateurs centraux invalide.');
+  const centralSubjects = subjects(env);
   return {
     centralSubjects,
     pushEnabled,
