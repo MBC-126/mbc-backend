@@ -423,6 +423,14 @@ export default function App() {
 
   if (error === 'login') return <Login/>;
   if (error) return <div className="grid h-full place-items-center p-6 text-[15px] font-semibold text-red-600">{error}</div>;
+  if (me && !me.sites.some(s => s.role !== 'member')) return <div className="workspace grid h-full place-items-center p-6">
+    <div className="w-full max-w-md rounded-[28px] bg-white p-10 text-center shadow-xl">
+      <img src="/multisite/cms/logo.png" alt="" className="mx-auto mb-5 h-20 w-20 rounded-[20px] shadow-lg"/>
+      <h1 className="text-[24px] font-bold tracking-[-0.02em]">Aucune base à gérer</h1>
+      <p className="mt-3 text-[15px] text-app-text2">Vous êtes bien connecté, mais votre compte n’est gestionnaire ni rédacteur d’aucune base. Demandez l’accès au responsable de votre base ou à votre CLIS, puis rechargez cette page.</p>
+      <button type="button" onClick={logout} className="mt-6 inline-flex items-center gap-2 rounded-2xl bg-app-surface2 px-6 py-3.5 font-semibold"><Icon name="SignOut" size={18}/>Se déconnecter</button>
+    </div>
+  </div>;
   if (!me || !board || !view) return <div className="workspace grid h-full place-items-center"><span className="h-6 w-6 animate-spin rounded-full border-2 border-app-primary border-r-transparent"/></div>;
 
   const identity = baseIdentity(board.site);
