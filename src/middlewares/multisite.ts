@@ -24,8 +24,11 @@ export default (_config, { strapi }) => {
     const db = await pool.acquireConnection();
     try {
       await db.query('BEGIN');
+      ctx.state = ctx.state || {};
       const result = await dispatch(ctx, db, cfg);
       await db.query('COMMIT');
+      // Mails announcing a change leave only once it is saved; a failed mail never undoes the change.
+      for (const job of ctx.state.mbcAfter || []) job().catch(() => strapi.log.warn('Multi-sites : mail de rôle non envoyé.'));
       if (result !== undefined) ctx.body = result;
     } catch (err) {
       await db.query('ROLLBACK');

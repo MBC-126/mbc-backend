@@ -16,6 +16,7 @@ const {
   emails
 } = require('./store.cjs');
 const auth = require('./auth.cjs');
+const {announce} = require('./roles.cjs');
 const publications = require('./publications.cjs');
 const equipment = require('./equipment.cjs');
 const community = require('./community.cjs');
@@ -111,6 +112,9 @@ async function dispatch(ctx, db, cfg) {
   if (post && route === '/assist/proposals') return assistant.deposit(db, {assistant: 'assistant' in cfg ? cfg.assistant : assistant.config(process.env)}, ctx.get('authorization'), body);
   const user = await auth.current(ctx, db, cfg);
   user.central = isCentral(cfg, user);
+  // Work to do once the transaction is saved (mails); the middleware runs it after COMMIT.
+  user.after = [];
+  if (ctx.state) ctx.state.mbcAfter = user.after;
   if (post && route === '/logout') {
     if (user.subject.startsWith('strapi:')) {
       await db.query('UPDATE mbc_sites.session SET revoked=true WHERE token_hash=$1', [user.token_hash]);
@@ -267,7 +271,8 @@ async function dispatch(ctx, db, cfg) {
     if ((await db.query('SELECT 1 FROM mbc_sites.membership WHERE site=$1 AND subject=$2', [site, user.subject])).rows.length) return {ok: true, joined: true};
     const domain = String(user.email || '').toLowerCase().split('@')[1] || '';
     // Someone who manages or edits another base keeps that role until the central administration moves it.
-    const {rows: roles} = await db.query("SELECT 1 FROM mbc_sites.membership WHERE subject=$1 AND site<>$2 AND role<>'member'", [user.subject, site]);
+    const {rows: roles} = await db.query(`SELECT s.name,m.role FROM mbc_sites.membership m JOIN mbc_sites.site s ON s.code=m.site
+      WHERE m.subject=$1 AND m.site<>$2 AND m.role<>'member' ORDER BY s.name`, [user.subject, site]);
     if (trusted.includes(domain) && !roles.length) {
       // One home base: joining a new one leaves the previous one.
       const {rows: left} = await db.query("DELETE FROM mbc_sites.membership WHERE subject=$1 AND site<>$2 AND role='member' RETURNING site", [user.subject, site]);
@@ -287,9 +292,11 @@ async function dispatch(ctx, db, cfg) {
       WHERE mbc_sites.access_request.status='refused' RETURNING site`, [site, user.subject, user.email]);
     if (!rows.length && !(await db.query('SELECT 1 FROM mbc_sites.access_request WHERE site=$1 AND subject=$2', [site, user.subject])).rows.length) fail(404, 'Code de base inconnu.');
     if (rows.length) await audit(db, site, user.subject, 'request-access', {});
+    // Someone who runs another base is told why their sign-up waits: they keep that role.
     return {
       ok: true,
-      pending: true
+      pending: true,
+      ...(roles.length ? {keeps: {base: roles[0].name, role: roles[0].role}} : {})
     };
   }
   if (get && !id && (action === 'feed' || (action === 'visit' && user.kind === 'mobile'))) {
@@ -337,8 +344,11 @@ async function dispatch(ctx, db, cfg) {
         WHERE site=$1 AND subject=$2 AND status='pending' AND requested_role='editor'`,
         [site,subject,body.action==='accept'?'accepted':'refused']);
       if(!rowCount) fail(409,'Demande déjà traitée.');
-      if(body.action==='accept') await db.query(`INSERT INTO mbc_sites.membership VALUES ($1,$2,'editor')
-        ON CONFLICT(site,subject) DO UPDATE SET role='editor' WHERE mbc_sites.membership.role='member'`,[site,subject]);
+      if(body.action==='accept') {
+        const {rows:named}=await db.query(`INSERT INTO mbc_sites.membership VALUES ($1,$2,'editor')
+          ON CONFLICT(site,subject) DO UPDATE SET role='editor' WHERE mbc_sites.membership.role='member' RETURNING subject`,[site,subject]);
+        if(named.length) await announce(db,cfg,user,{site,subject,change:'editor-named'});
+      }
       await audit(db,site,user.subject,body.action+'-editor',{subject});
       return {ok:true};
     }
@@ -522,9 +532,12 @@ async function dispatch(ctx, db, cfg) {
     if (!found) fail(404, 'Aucun compte avec cette adresse. La personne doit d’abord se connecter une fois à l’application.');
     const subject = 'strapi:' + found.document_id;
     if (subject === user.subject) fail(403, 'Vous ne pouvez pas changer votre propre rôle.');
+    const {rows: [before]} = await db.query('SELECT role FROM mbc_sites.membership WHERE site=$1 AND subject=$2', [site, subject]);
     const {rows} = await db.query(`INSERT INTO mbc_sites.membership VALUES ($1,$2,$3)
       ON CONFLICT(site,subject) DO UPDATE SET role=excluded.role WHERE mbc_sites.membership.role<>'manager' RETURNING subject`, [site, subject, body.role]);
     if (!rows.length) fail(409, 'Cette personne est responsable de la base.');
+    if (body.role === 'editor' && before?.role !== 'editor') await announce(db, cfg, user, {site, subject, change: 'editor-named'});
+    if (body.role === 'member' && before?.role === 'editor') await announce(db, cfg, user, {site, subject, change: 'editor-removed'});
     await db.query(`UPDATE mbc_sites.access_request SET status='accepted' WHERE site=$1 AND subject=$2 AND status='pending'`, [site, subject]);
     await audit(db, site, user.subject, 'membership', {subject, role: body.role});
     return {ok: true};
@@ -534,11 +547,14 @@ async function dispatch(ctx, db, cfg) {
     if (subject === user.subject || (body.role === 'editor' && !await account(db, subject)) || !['member', 'editor', 'revoke'].includes(body.role)) fail(403, 'Délégation refusée.');
     // Managers are appointed centrally. A local manager can delegate editing to an existing member.
     const args = [site, subject];
+    const {rows: [before]} = await db.query('SELECT role FROM mbc_sites.membership WHERE site=$1 AND subject=$2', args);
     const {
       rows
     } = body.role === 'revoke' ? await db.query("DELETE FROM mbc_sites.membership WHERE site=$1 AND subject=$2 AND role<>'manager' RETURNING subject", args) : await db.query("UPDATE mbc_sites.membership SET role=$3 WHERE site=$1 AND subject=$2 AND role<>'manager' RETURNING subject", [...args, body.role]);
     if (!rows.length) fail(409, 'Affectation indisponible.');
     if (body.role === 'revoke') await db.query('DELETE FROM mbc_sites.access_request WHERE site=$1 AND subject=$2', args);
+    if (body.role === 'editor' && before?.role !== 'editor') await announce(db, cfg, user, {site, subject, change: 'editor-named'});
+    if (body.role !== 'editor' && before?.role === 'editor') await announce(db, cfg, user, {site, subject, change: 'editor-removed'});
     await audit(db, site, user.subject, 'membership', {
       subject,
       role: body.role

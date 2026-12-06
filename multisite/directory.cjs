@@ -1,5 +1,6 @@
 const {randomUUID} = require('node:crypto');
 const {audit, fail, field, strong, account, emails} = require('./store.cjs');
+const {announce} = require('./roles.cjs');
 
 function isCentral(cfg, user) {
   return user.kind === 'portal' && cfg.centralSubjects?.includes(user.subject) === true;
@@ -36,6 +37,7 @@ async function directory(db, cfg, user, method, body) {
     const subject=field(body.subject,1024);
     const {rowCount}=await db.query("UPDATE mbc_sites.membership SET role='member' WHERE site=$1 AND subject=$2 AND role='manager'",[site,subject]);
     if(!rowCount)fail(409,'Cette personne ne gère plus la base.');
+    await announce(db,cfg,user,{site,subject,change:'manager-removed'});
     await db.query("UPDATE mbc_sites.management_request SET status='refused' WHERE site=$1 AND subject=$2",[site,subject]);
   } else if (body.action === 'appoint-email') {
     // Appoints the owner of an app account directly, without waiting for their request.
@@ -47,7 +49,9 @@ async function directory(db, cfg, user, method, body) {
       : {rows:[]};
     if (!found) fail(404,'Aucun compte avec cette adresse. La personne doit d’abord se connecter une fois à l’application.');
     const subject = 'strapi:' + found.document_id;
+    const {rows:[before]} = await db.query('SELECT role FROM mbc_sites.membership WHERE site=$1 AND subject=$2',[site,subject]);
     await db.query(`INSERT INTO mbc_sites.membership VALUES ($1,$2,'manager') ON CONFLICT(site,subject) DO UPDATE SET role='manager'`,[site,subject]);
+    if (before?.role !== 'manager') await announce(db,cfg,user,{site,subject,change:'manager-appointed'});
     await db.query(`UPDATE mbc_sites.management_request SET status='accepted' WHERE site=$1 AND subject=$2 AND status='pending'`,[site,subject]);
     await audit(db,site,user.subject,'directory-appoint',{subject});
     return {ok:true};
@@ -58,6 +62,7 @@ async function directory(db, cfg, user, method, body) {
     const {rowCount} = await db.query(`UPDATE mbc_sites.management_request SET status=$3
       WHERE site=$1 AND subject=$2 AND status='pending' AND requested_role='manager'`, [site,subject,body.action==='appoint'?'accepted':'refused']);
     if (!rowCount) fail(409, 'Demande indisponible.');
+    if(body.action==='appoint') await announce(db,cfg,user,{site,subject,change:'manager-appointed'});
     if(body.action==='appoint') await db.query(`INSERT INTO mbc_sites.membership VALUES ($1,$2,'manager')
       ON CONFLICT(site,subject) DO UPDATE SET role='manager'`, [site,subject]);
   } else {

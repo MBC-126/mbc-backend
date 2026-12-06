@@ -86,7 +86,44 @@ test('Un agent rejoint sa base d’affectation sans validation avec une adresse 
   assert.deepEqual(await call('civil', '/sites/a/access', {}), {ok: true, pending: true});
   assert.deepEqual(await home('civil'), []);
   // An editor of another base keeps that role: the move goes through a request.
-  assert.deepEqual(await call('redacteur', '/sites/a/access', {}), {ok: true, pending: true});
+  assert.deepEqual(await call('redacteur', '/sites/a/access', {}), {ok: true, pending: true, keeps: {base: 'Base B', role: 'editor'}});
   assert.deepEqual(await home('redacteur'), ['b']);
   await assert.rejects(call('mute', '/sites/c/access', {}), {status: 404});
+});
+
+test('Une personne nommée ou retirée est prévenue dans l’app et par mail, après l’enregistrement', async t => {
+  const pg = new PGlite();
+  t.after(() => pg.close());
+  await pg.exec(readFileSync(join(__dirname, '../schema.sql'), 'utf8'));
+  await pg.exec(`INSERT INTO mbc_sites.site(code,name,active) VALUES ('a','Base aérienne 126 · Ventiseri-Solenzara',true);
+    CREATE TABLE public.up_users(id serial PRIMARY KEY, document_id text, email text, confirmed bool DEFAULT true, blocked bool DEFAULT false);
+    INSERT INTO public.up_users(document_id,email) VALUES ('central','central@example.invalid'),('chef','chef@example.invalid'),('agent','agent@example.invalid');`);
+  const tokens = {};
+  for (const who of ['central', 'chef']) {
+    tokens[who] = randomBytes(32).toString('base64url');
+    await pg.query(`INSERT INTO mbc_sites.session(token_hash,subject,email,kind,strong_at,expires) VALUES ($1,$2,'x@example.invalid','portal',now(),now()+interval '1 hour')`, [hash(tokens[who]), 'strapi:' + who]);
+  }
+  const sent = [];
+  const cfg = {origin: 'https://api.example.invalid', centralSubjects: ['strapi:central'], mailer: async m => { sent.push(m); }};
+  const call = async (who, path, body) => {
+    const ctx = {method: body ? 'POST' : 'GET', path: '/multisite' + path, query: {}, request: {body}, state: {},
+      cookies: {get: () => tokens[who]}, get: k => k === 'origin' ? cfg.origin : ''};
+    const result = await pg.transaction(tx => dispatch(ctx, {query: async (q, a) => { const r = await tx.query(q, a); return {...r, rowCount: r.affectedRows}; }}, cfg));
+    for (const job of ctx.state.mbcAfter || []) await job();
+    return result;
+  };
+  await call('central', '/directory', {action: 'appoint-email', code: 'a', email: 'chef@example.invalid'});
+  await call('chef', '/sites/a/members', {email: 'agent@example.invalid', role: 'editor'});
+  await call('chef', '/sites/a/members', {subject: 'strapi:agent', role: 'member'});
+  await call('central', '/directory', {action: 'remove-manager', code: 'a', subject: 'strapi:chef'});
+  assert.deepEqual(sent.map(m => [m.to, m.subject]), [
+    ['chef@example.invalid', 'Vous êtes responsable de la base aérienne 126 · Ventiseri-Solenzara sur Ma Base Connectée'],
+    ['agent@example.invalid', 'Vous êtes rédacteur de la base aérienne 126 · Ventiseri-Solenzara sur Ma Base Connectée'],
+    ['agent@example.invalid', 'Vous n’êtes plus rédacteur de la base aérienne 126 · Ventiseri-Solenzara sur Ma Base Connectée'],
+    ['chef@example.invalid', 'Vous n’êtes plus responsable de la base aérienne 126 · Ventiseri-Solenzara sur Ma Base Connectée']]);
+  assert.ok(sent[0].text.includes('https://api.example.invalid/multisite/cms/') && sent[0].text.includes('chap@alt155.com'));
+  assert.equal(sent[0].replyTo, 'chap@alt155.com');
+  const {rows} = await pg.query("SELECT subject,source FROM mbc_sites.inbox WHERE kind='role' ORDER BY id");
+  assert.deepEqual(rows.map(r => [r.subject, r.source]), [['strapi:chef', 'manager-appointed'], ['strapi:agent', 'editor-named'],
+    ['strapi:agent', 'editor-removed'], ['strapi:chef', 'manager-removed']]);
 });
